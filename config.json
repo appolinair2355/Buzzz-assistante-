@@ -1,0 +1,161 @@
+{
+  "credentials": {
+    "telegram_api_id": "39584726",
+    "telegram_api_hash": "9eb5663a15f9e7c9268031d8eb50ec0f",
+    "bot_token": "8702613465:AAGoy6UfdyybXlLcj0jVMt09R-fdN_zYWpk",
+    "telegram_session": "1BJWap1sBu0pi7M-5H0k4FgrfGuNhhpmcPizFHOc-XF931XG5Rs67R_ROL4uvFJr0rWFMOum2VtWBMSzoaOPN7FJBfU8LKHNS18OqiTFWT8CuHvUjmYM5R2UOfxNYVwXq1xgiced-P_TVDXse-5Jg3TrpQvgiRWtOyG3LJVV-KU77dAD224HaF5z1M7nIevvpNEkDvMQy8wM7CYRWGLIDxXixiyFhP4bXke73bW4HYTPyG37U2e3ayV4AnFnziYgURO1g6ddAgiT6_vz5Mu-ytLokakP_FtwHH51-QIi12MCStromEaJkahP2AqxbHth6-L7mCfPAsW-lvkjPdHvv2Is2nyYVZgc=",
+    "admin_id": "7978280460"
+  },
+  "openweathermap_key": "cd159422805e5aa1017f16fa7fe3ea98",
+  "weather_default_city": "Cotonou",
+  "daily_quota": 200,
+  "quota_used_today": 5,
+  "quota_date": "2026-03-30",
+  "delay_seconds": 30,
+  "reply_delay_seconds": 10,
+  "auto_reply_enabled": false,
+  "stealth_mode": true,
+  "active_ai": "groq",
+  "ai_providers": {
+    "groq": {
+      "keys": [
+        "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"
+      ],
+      "model": "llama-3.3-70b-versatile"
+    },
+    "openai": {
+      "keys": [],
+      "model": "gpt-4o-mini"
+    },
+    "anthropic": {
+      "keys": [],
+      "model": "claude-3-haiku-20240307"
+    },
+    "gemini": {
+      "keys": [
+        "AIzaSyA4_EtcNSAlSgv1gsveIjDC4VHsd1VOUmc",
+        "AIzaSyDLF1dg7OkcUsFQIEo4FyUBLABw36sEuag"
+      ],
+      "model": "gemini-2.0-flash"
+    },
+    "mistral": {
+      "keys": [],
+      "model": "mistral-small-latest"
+    }
+  },
+  "knowledge_base": [
+    "Je suis BUZZ DES INFLUENTS (@BUZZ_DES_INFLUENTS1), expert en Baccara et influenceur.",
+    "Mon canal Telegram BACCARA ANALYZER (4.1K abonnés) : https://t.me/baccara_gam",
+    "Mon lien Telegram Fifa1101 : https://t.me/Fifa1101",
+    "Je propose des formations sur le jeu Baccara 1xbet : 90 dollars.",
+    "Je crée des bots Telegram personnalisés avec hébergement inclus : 30 dollars.",
+    "Je propose des stratégies professionnelles pour Baccara 1xbet : 50 dollars.",
+    "Mon numéro WhatsApp : +22995501564"
+  ],
+  "baccara_strategies": [],
+  "daily_program": [],
+  "reminders": [
+    {
+      "id": 1774886591,
+      "text": "Un code a telegram sera envoyé",
+      "contact": "B̺U̺Z̺Z̺ D̺E̺S̺ I̺N̺F̺L̺U̺E̺N̺T̺S̺",
+      "deadline": null,
+      "created": "30/03/2026 17:03",
+      "notified": false
+    }
+  ],
+  "requests": [
+    {
+      "id": 1774883547,
+      "contact": "B̺U̺Z̺Z̺ D̺E̺S̺ I̺N̺F̺L̺U̺E̺N̺T̺S̺",
+      "contact_id": 7978280460,
+      "text": "Mais tu dis tu l’a déjà fais chez toi donc tu dois savoir le prix",
+      "summary": "demande de prix",
+      "category": "info",
+      "date": "30/03/2026 16:12",
+      "status": "pending",
+      "ai_suggestion": ""
+    },
+    {
+      "id": 1774886510,
+      "contact": "B̺U̺Z̺Z̺ D̺E̺S̺ I̺N̺F̺L̺U̺E̺N̺T̺S̺",
+      "contact_id": 7978280460,
+      "text": "+2250769622362",
+      "summary": "Création d'une clé API",
+      "category": "projet",
+      "date": "30/03/2026 17:01",
+      "status": "pending",
+      "ai_suggestion": "• Aider B̺U̺Z̺Z̺ D̺E̺S̺ I̺N̺F̺L̺U̺E̺N̺T̺S̺ à créer une clé API\n• Résoudre l'erreur de création de clé API",
+      "deadline": null
+    },
+    {
+      "id": 1774886586,
+      "contact": "B̺U̺Z̺Z̺ D̺E̺S̺ I̺N̺F̺L̺U̺E̺N̺T̺S̺",
+      "contact_id": 7978280460,
+      "text": "/connect 2250769622362",
+      "summary": "Demande de connexion",
+      "category": "autre",
+      "date": "30/03/2026 17:03",
+      "status": "pending",
+      "ai_suggestion": ""
+    },
+    {
+      "id": 1774886660,
+      "contact": "B̺U̺Z̺Z̺ D̺E̺S̺ I̺N̺F̺L̺U̺E̺N̺T̺S̺",
+      "contact_id": 7978280460,
+      "text": "Je choisir quoi d’abord",
+      "summary": "Choix de priorité",
+      "category": "autre",
+      "date": "30/03/2026 17:04",
+      "status": "pending",
+      "ai_suggestion": ""
+    },
+    {
+      "id": 1774887607,
+      "contact": "Sa Kouamé",
+      "contact_id": 8649780855,
+      "text": "Maintenant je vous envoie le code vous allez le deplyer, j'ai fini comme ça l'assistante de votre bot",
+      "summary": "déploiement de code",
+      "category": "bot",
+      "date": "30/03/2026 17:20",
+      "status": "pending",
+      "ai_suggestion": ""
+    },
+    {
+      "id": 1774887618,
+      "contact": "Sa Kouamé",
+      "contact_id": 8649780855,
+      "text": "Je vais corriger pour qu'elle écrit votre nom",
+      "summary": "correction d'écriture de nom",
+      "category": "autre",
+      "date": "30/03/2026 17:20",
+      "status": "pending",
+      "ai_suggestion": ""
+    },
+    {
+      "id": 1774887760,
+      "contact": "Sa Kouamé",
+      "contact_id": 8649780855,
+      "text": "Vous pouvez héberger le fichier zip que je vais vous envoyer ? ?",
+      "summary": "hébergement de fichier zip",
+      "category": "autre",
+      "date": "30/03/2026 17:22",
+      "status": "pending",
+      "ai_suggestion": ""
+    },
+    {
+      "id": 1774887771,
+      "contact": "Sa Kouamé",
+      "contact_id": 8649780855,
+      "text": "Vous pouvez héberger le fichier zip que je vais vous envoyer ? ?",
+      "summary": "Configuration de l'assistant Telegram",
+      "category": "projet",
+      "date": "30/03/2026 17:22",
+      "status": "pending",
+      "ai_suggestion": "• héberger le fichier zip\n• configurer l'environnement",
+      "deadline": null
+    }
+  ],
+  "consignes": [],
+  "custom_buttons": []
+}

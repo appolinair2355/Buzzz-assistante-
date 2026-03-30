@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: sossou-bot
+    runtime: python
+    pythonVersion: "3.11.3"
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    healthCheckPath: /
+    envVars:
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: TELEGRAM_API_ID
+        sync: false
+      - key: TELEGRAM_API_HASH
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: ADMIN_ID
+        sync: false
+      - key: TELEGRAM_SESSION
+        sync: false
+      - key: PORT
+        value: "5000"
