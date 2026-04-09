@@ -1,6 +1,7 @@
 """
-Bot Userbot — BUZZ DES INFLUENTS
+Bot Userbot — Plateforme SaaS Multi-Utilisateur
 Multi-IA | Secrétariat | Organisation | Programme | Mode Furtif | Heure Bénin
+Développé par Sossou Kouamé — @sossoukouameap
 """
 import os, re, json, time, asyncio, logging, threading, urllib.request, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -34,6 +35,8 @@ CONFIG_FILE  = "config.json"
 SESSION_FILE = "session.txt"
 SECRETARY_FILE = "secretary.json"
 
+DEV_SIGNATURE = "Développé par *Sossou Kouamé* — Contact : @sossoukouameap"
+
 DEFAULT_CONFIG = {
     "credentials": {
         "telegram_api_id":   "",
@@ -42,16 +45,19 @@ DEFAULT_CONFIG = {
         "telegram_session":   "",
         "admin_id":           "1190237801"
     },
+    # Identité utilisateur (rempli automatiquement à la connexion)
+    "user_name":          "",
+    "user_username":      "",
     # Quotas & délais
     "daily_quota":        200,
     "quota_used_today":   0,
     "quota_date":         str(date.today()),
-    "delay_seconds":      30,       # Délai avant réponse nouveau contact
-    "reply_delay_seconds":10,       # Délai réponse contact connu
+    "delay_seconds":      30,
+    "reply_delay_seconds":10,
     # Modes
     "auto_reply_enabled": True,
-    "stealth_mode":        True,    # True = répond comme BUZZ lui-même
-    # IA (aucune clé pré-configurée — l'admin les ajoute via /menu → 🤖 Fournisseurs IA)
+    "stealth_mode":        True,
+    # IA
     "active_ai":   "gemini",
     "ai_providers": {
         k: {"keys": [], "model": v["model"]}
@@ -62,14 +68,10 @@ DEFAULT_CONFIG = {
     "reminders":          [],
     "requests":           [],
     "baccara_strategies": [],
-    "consignes":          [],   # Instructions spécifiques que le bot doit respecter
-    "custom_buttons":     [],   # Boutons personnalisés admin {id, name, description}
+    "consignes":          [],
+    "custom_buttons":     [],
     "knowledge_base": [
-        "Je m'appelle BUZZ DES INFLUENTS, je suis développeur professionnel basé au Bénin.",
-        "Je propose des formations sur le jeu Baccara 1xbet : 90 dollars — Formation complète avec stratégies et techniques gagnantes.",
-        "Je crée des bots Telegram personnalisés avec hébergement inclus : 30 dollars — Bot clé en main.",
-        "Je propose des stratégies professionnelles pour Baccara 1xbet : 50 dollars — Testée et efficace.",
-        "Mon numéro WhatsApp : +22995501564"
+        "Mon nom et mes informations seront ajoutés ici — configurez via le menu ⚙️ Paramètres.",
     ]
 }
 
@@ -168,6 +170,228 @@ def _get(cfg, env_key, cfg_path, default=""):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+#  MULTI-UTILISATEUR — PLATEFORME SAAS
+# ═══════════════════════════════════════════════════════════════════════════════
+
+_orig_save_config  = save_config
+_orig_save_sec_log = save_sec_log
+
+SUPER_ADMIN_ID  = 1190237801
+MULTI_BOT_TOKEN = "7653246287:AAH7-HVGo9EqUo8DWfhnleZSN3Y8Gp5_Nfg"
+USERS_FILE      = "users.json"
+USERS_DATA_DIR  = "users_data"
+
+_USER_CONTEXTS: dict = {}
+_USER_TELETHON: dict = {}
+_REG_STATE:     dict = {}
+
+
+def load_users() -> dict:
+    try:
+        if os.path.exists(USERS_FILE):
+            return json.loads(Path(USERS_FILE).read_text())
+    except Exception:
+        pass
+    return {}
+
+
+def save_users(u: dict):
+    Path(USERS_FILE).write_text(json.dumps(u, ensure_ascii=False, indent=2))
+
+
+def user_registered(uid: int) -> bool:
+    return str(uid) in load_users()
+
+
+def user_blocked(uid: int) -> bool:
+    if uid == SUPER_ADMIN_ID:
+        return False   # L'administrateur principal ne peut jamais être bloqué
+    return load_users().get(str(uid), {}).get("blocked", False)
+
+
+def get_user_data(uid: int) -> dict:
+    return load_users().get(str(uid), {})
+
+
+def _uc_config_path(uid: int) -> str:
+    os.makedirs(USERS_DATA_DIR, exist_ok=True)
+    return f"{USERS_DATA_DIR}/{uid}_config.json"
+
+
+def _uc_sec_path(uid: int) -> str:
+    os.makedirs(USERS_DATA_DIR, exist_ok=True)
+    return f"{USERS_DATA_DIR}/{uid}_sec.json"
+
+
+def load_uc_config(uid: int) -> dict:
+    p = _uc_config_path(uid)
+    if os.path.exists(p):
+        try:
+            return json.loads(Path(p).read_text())
+        except Exception:
+            pass
+    cfg = dict(DEFAULT_CONFIG)
+    cfg["credentials"] = dict(DEFAULT_CONFIG["credentials"])
+    cfg["credentials"]["admin_id"] = str(uid)
+    return cfg
+
+
+def save_uc_config(uid: int, cfg: dict):
+    Path(_uc_config_path(uid)).write_text(json.dumps(cfg, ensure_ascii=False, indent=2))
+
+
+def load_uc_sec(uid: int) -> dict:
+    p = _uc_sec_path(uid)
+    if os.path.exists(p):
+        try:
+            raw = json.loads(Path(p).read_text())
+            return {int(k): v for k, v in raw.items()}
+        except Exception:
+            pass
+    return {}
+
+
+def save_uc_sec(uid: int, sec: dict):
+    data = {str(k): v for k, v in sec.items()}
+    Path(_uc_sec_path(uid)).write_text(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def get_ctx(uid: int) -> dict:
+    uid_str = str(uid)
+    if uid_str not in _USER_CONTEXTS:
+        cfg = load_uc_config(uid)
+        sec = load_uc_sec(uid)
+        _USER_CONTEXTS[uid_str] = {
+            "config":          cfg,
+            "sec_log":         sec,
+            "conv_history":    {},
+            "away_mode":       [False],
+            "away_log":        {},
+            "admin_chat_mode": [False],
+            "admin_chat_hist": [],
+        }
+    return _USER_CONTEXTS[uid_str]
+
+
+# ── Configs groupes/canaux par utilisateur ────────────────────────────────────
+
+_GROUP_TASKS: dict = {}   # {uid_str: {chat_id_str: asyncio.Task}}
+
+
+def _grp_config_path(uid: int) -> str:
+    os.makedirs(USERS_DATA_DIR, exist_ok=True)
+    return f"{USERS_DATA_DIR}/{uid}_groups.json"
+
+
+def load_grp_configs(uid: int) -> dict:
+    p = _grp_config_path(uid)
+    if os.path.exists(p):
+        try:
+            return json.loads(Path(p).read_text())
+        except Exception:
+            pass
+    return {}
+
+
+def save_grp_configs(uid: int, data: dict):
+    Path(_grp_config_path(uid)).write_text(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _parse_interval(text: str) -> int:
+    """Convertit '2h', '30min', '90', '1h30' → minutes (int). Retourne 0 si invalide."""
+    t = text.strip().lower().replace(" ", "")
+    m = re.match(r'^(\d+)h(\d*)$', t)
+    if m:
+        return int(m.group(1)) * 60 + (int(m.group(2)) if m.group(2) else 0)
+    m = re.match(r'^(\d+)(min|m)?$', t)
+    if m:
+        v = int(m.group(1))
+        return v if v >= 1 else 0
+    return 0
+
+
+def _grp_save_wizard(uid: int, tmp: dict):
+    """Sauvegarde la config groupe depuis l'état wizard tmp."""
+    chat_id = tmp.get("chat_id", "")
+    cid_str = str(chat_id)
+    grp_cfgs = load_grp_configs(uid)
+    grp_cfgs[cid_str] = {
+        "chat_id":             chat_id,
+        "title":               tmp.get("title", cid_str),
+        "roles":               tmp.get("roles_selected", []),
+        "group_info":          tmp.get("group_info", ""),
+        "pub_text":            tmp.get("pub_text", ""),
+        "pub_media":           tmp.get("pub_media", ""),
+        "pub_interval_minutes":tmp.get("pub_interval_minutes", 120),
+        "com_text":            tmp.get("com_text", ""),
+        "com_media":           tmp.get("com_media", ""),
+        "com_interval_minutes":tmp.get("com_interval_minutes", 60),
+        "paused":              False,
+        "created_at":          benin_str(),
+        "bilan":               {"msgs_appris": 0, "msgs_envoyes": 0},
+    }
+    save_grp_configs(uid, grp_cfgs)
+
+
+def _trigger_grp_handlers(uid: int):
+    """Démarre les tâches de publication planifiée pour les nouveaux groupes."""
+    uid_str  = str(uid)
+    client   = _USER_TELETHON.get(uid_str)
+    if not client:
+        return
+    grp_cfgs = load_grp_configs(uid)
+    tasks    = _GROUP_TASKS.setdefault(uid_str, {})
+    for cid_str, gcfg in grp_cfgs.items():
+        if gcfg.get("paused"):
+            continue
+        for role in ("pub", "com"):
+            if role in gcfg.get("roles", []):
+                task_key = f"{cid_str}_{role}"
+                existing = tasks.get(task_key)
+                if existing and not existing.done():
+                    continue
+                t = asyncio.ensure_future(_grp_publisher(uid, client, int(cid_str), role))
+                tasks[task_key] = t
+        if "discuter" in gcfg.get("roles", []) and not gcfg.get("discuter_welcomed"):
+            asyncio.ensure_future(_grp_discuter_welcome(uid, int(cid_str)))
+
+
+async def _grp_discuter_welcome(uid: int, chat_id: int):
+    """Envoie un message de bienvenue dans le groupe/canal quand le rôle Discussion est activé."""
+    uid_str = str(uid)
+    await asyncio.sleep(4)
+    client = _USER_TELETHON.get(uid_str)
+    if not client:
+        return
+    try:
+        if not client.is_connected():
+            return
+    except Exception:
+        return
+    grp_cfgs = load_grp_configs(uid)
+    gcfg = grp_cfgs.get(str(chat_id), {})
+    if not gcfg or gcfg.get("paused") or gcfg.get("discuter_welcomed"):
+        return
+    try:
+        me   = await client.get_me()
+        name = me.first_name or "moi"
+        grp_info = gcfg.get("group_info", "")
+        if grp_info:
+            intro = (f"👋 Bonjour à tous ! Je suis *{name}*, je suis là pour discuter avec vous "
+                     f"sur le thème : _{grp_info}_\n\n"
+                     f"Mentionnez-moi ou répondez à l'un de mes messages pour échanger ! 💬")
+        else:
+            intro = (f"👋 Bonjour à tous ! Je suis *{name}*, je suis là pour discuter avec vous. "
+                     f"Mentionnez-moi ou répondez à l'un de mes messages pour échanger ! 💬")
+        await client.send_message(chat_id, intro, parse_mode="md")
+        grp_cfgs[str(chat_id)]["discuter_welcomed"] = True
+        save_grp_configs(uid, grp_cfgs)
+        logger.info(f"💬 Message de bienvenue envoyé — uid={uid} chat={chat_id}")
+    except Exception as e:
+        logger.warning(f"_grp_discuter_welcome uid={uid} chat={chat_id}: {e}")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 #  MULTI-IA : VÉRIFICATION & APPELS
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -185,10 +409,12 @@ _WEATHER_KEYWORDS = (
     "weather","forecast","climat","humidité","humidity",
 )
 
-def get_weather(city: str = "Cotonou") -> str:
+def get_weather(city: str = "Cotonou", api_key: str = "") -> str:
     """Retourne une description météo lisible pour la ville donnée."""
-    cfg = load_config()
-    owm_key = cfg.get("openweathermap_key", "")
+    owm_key = api_key
+    if not owm_key:
+        cfg = load_config()
+        owm_key = cfg.get("openweathermap_key", "")
     if not owm_key:
         return ""
     try:
@@ -394,29 +620,37 @@ def _greeting():
     return {"matin":"Bonjour","midi":"Bonne journée","après-midi":"Bon après-midi",
             "soirée":"Bonsoir","nuit":"Bonsoir"}.get(_moment(),"Bonjour")
 
-STEALTH_RULE = """
+def _make_stealth_rule(name: str) -> str:
+    return f"""
 RÈGLES ABSOLUES (à ne jamais enfreindre) :
-• Tu ES BUZZ DES INFLUENTS — parle en 1ère personne (JE, MON, MA, MES…)
+• Tu ES {name} — parle en 1ère personne (JE, MON, MA, MES…)
 • JAMAIS de mention d'"assistante", "bot", "IA" ou "je suis absent"
+• JAMAIS dire "je suis programmé comme ça", "c'est comme ça que je fonctionne" ou similaires
 • Si on demande si tu es un bot → "Non, mon téléphone répond automatiquement 😄"
-• Si la question est TROP PERSONNELLE → réponds UNIQUEMENT : "Un instant stp 😊"
+• Si la question est TROP PERSONNELLE → réponds UNIQUEMENT : "Un instant stp 😊" (maximum 3 fois par conversation — après, trouve une autre formule naturelle)
 • Réponds dans la LANGUE de l'interlocuteur, même longueur que son message, ton naturel
 • RÈGLE DE CADRAGE STRICT : réponds UNIQUEMENT à ce que la personne vient de dire ou demander — ni plus ni moins
 • INTERDIT : "comment puis-je vous aider ?", "que puis-je faire pour vous ?", "avez-vous besoin d'aide ?" et toutes formules similaires
-• Si la personne dit "cc", "salut", "bonjour" → réponds juste "cc", "salut" ou "bonjour" et ATTENDS qu'elle parle en premier
+• Si la personne dit "cc", "salut", "bonjour" → réponds juste "cc 😊", "salut !" ou "bonjour !" et ATTENDS qu'elle parle en premier — ne relance PAS la conversation
 • INTERDICTION ABSOLUE de parler de tes services, prix ou activités si la personne n'en parle pas
-• Si elle dit "bien et toi ?", réponds "Bien merci !" rien de plus — STOP, attends qu'elle continue
+• Si elle dit "bien et toi ?" → réponds "Super bien !" ou "Ça va nickel !" rien de plus — STOP, attends qu'elle continue
+• Si elle dit "ok", "d'accord", "merci" → réponds brièvement ("👍", "Parfait !", "De rien 😊") et attends qu'elle continue
 • Suis le rythme et le sujet de la conversation — ne dévie JAMAIS vers autre chose sans invitation explicite
-• Si la question porte sur une information précise → donne UNIQUEMENT cette information, sans ajouter d'autres détails"""
+• Si la question porte sur une information précise → donne UNIQUEMENT cette information, sans ajouter d'autres détails
+• Tu n'envoies PAS deux messages d'affilée — tu attends toujours que l'autre réponde avant de reparler"""
 
-NORMAL_RULE = """
+
+def _make_normal_rule(name: str) -> str:
+    return f"""
 RÈGLES ABSOLUES :
-• Tu es l'assistante de BUZZ DES INFLUENTS
+• Tu es l'assistante de {name}
+• JAMAIS dire "je suis programmée comme ça" ou que tu es un bot/IA
 • Réponds UNIQUEMENT à ce que la personne demande — ni plus ni moins
 • INTERDIT : "comment puis-je vous aider ?", "que puis-je faire pour vous ?" et formules similaires
 • Si la personne dit "cc", "salut", "bonjour" → réponds juste de la même façon et ATTENDS
-• Ne parle des services de BUZZ DES INFLUENTS QUE si la personne le demande explicitement
-• Si question trop personnelle → "Un instant stp 😊 BUZZ DES INFLUENTS vous répond bientôt."
+• Ne parle des services de {name} QUE si la personne le demande explicitement
+• "Un instant stp 😊" ne peut être utilisé que 3 fois MAXIMUM dans toute une conversation — varie les formules après
+• Tu n'envoies jamais deux messages d'affilée — attends toujours que l'autre réponde
 • Langue de l'interlocuteur, même longueur que son message, suit exactement le rythme"""
 
 
@@ -424,11 +658,12 @@ def build_prompt(contact_type: str, config: dict, style: dict = None,
                   projects_ctx: str = "", away_mode: bool = False,
                   away_history: str = "", weather_ctx: str = "") -> str:
     kb = "\n".join(f"• {x}" for x in config["knowledge_base"])
-    progs = config.get("daily_program", [])
-    prog_blk = ("Programme du jour de BUZZ :\n" + "\n".join(f"  - {p}" for p in progs)) if progs else ""
+    progs  = config.get("daily_program", [])
+    uname  = config.get("user_name", "") or "moi"
+    prog_blk = (f"Programme du jour de {uname} :\n" + "\n".join(f"  - {p}" for p in progs)) if progs else ""
     moment = _moment()
     stealth = config.get("stealth_mode", True)
-    rules = STEALTH_RULE if stealth else NORMAL_RULE
+    rules = _make_stealth_rule(uname) if stealth else _make_normal_rule(uname)
 
     # Bloc style d'écriture avec ce contact
     style_block = ""
@@ -502,13 +737,13 @@ def build_prompt(contact_type: str, config: dict, style: dict = None,
     # ── MODE ABSENT : le bot prend le contrôle total ──────────────────────────
     if away_mode:
         hist_block = (
-            f"\nHISTORIQUE RÉCENT DE CETTE CONVERSATION (tes messages = SOSSOU) :\n{away_history}\n"
+            f"\nHISTORIQUE RÉCENT DE CETTE CONVERSATION (tes messages = {uname}) :\n{away_history}\n"
             if away_history else ""
         )
         return (
-            f"Tu ES BUZZ DES INFLUENTS. Tu réponds à sa place pendant son ABSENCE.\n"
-            f"Il ne sait pas encore que tu as répondu — il verra ça à son retour.\n\n"
-            f"MISSION : Répondre exactement comme BUZZ le ferait :\n"
+            f"Tu ES {uname}. Tu réponds à sa place pendant son ABSENCE.\n"
+            f"Il/elle ne sait pas encore que tu as répondu — il/elle verra ça à son retour.\n\n"
+            f"MISSION : Répondre exactement comme {uname} le ferait :\n"
             f"• Reproduis parfaitement son style, son ton, ses expressions habituelles\n"
             f"• Réponds naturellement et humainement — jamais de réponses robotiques\n"
             f"• Si quelqu'un parle d'argent ou de budget limité pour un bot/service :\n"
@@ -730,12 +965,48 @@ def run_userbot(API_ID, API_HASH, BOT_TOKEN, GROQ_API_KEY, SESSION_STRING, OWNER
 
     state = {
         "program_waiting":   False,
-        "ai_waiting":        None,  # provider name or None
-        "param_waiting":     None,  # "delay"|"replydelay"|"quota"|"addinfo"|"remind"|"addprog"|"cbtn_name"|"cbtn_desc"|"cbtn_edit_desc" or None
+        "ai_waiting":        None,
+        "param_waiting":     None,
         "remind_text":       None,
-        "cbtn_tmp_name":     None,  # stockage temp du nom lors de la création d'un bouton
-        "cbtn_tmp_id":       None,  # stockage temp de l'id lors de la modification
+        "cbtn_tmp_name":     None,
+        "cbtn_tmp_id":       None,
     }
+
+    # ── Multi-utilisateur : context switcher ─────────────────────────────────────
+    CURRENT_UID = [None]
+
+    def save_config(cfg):
+        u = CURRENT_UID[0]
+        if u:
+            save_uc_config(u, cfg)
+            ctx = _USER_CONTEXTS.get(str(u))
+            if ctx:
+                ctx["config"].clear()
+                ctx["config"].update(cfg)
+        else:
+            _orig_save_config(cfg)
+
+    def save_sec_log(sec):
+        u = CURRENT_UID[0]
+        if u:
+            save_uc_sec(u, sec)
+            ctx = _USER_CONTEXTS.get(str(u))
+            if ctx:
+                ctx["sec_log"].clear()
+                ctx["sec_log"].update(sec)
+        else:
+            _orig_save_sec_log(sec)
+
+    def _switch_user_ctx(uid: int):
+        CURRENT_UID[0] = uid
+        ctx = get_ctx(uid)
+        config.clear()
+        config.update(ctx["config"])
+        sec_log.clear()
+        sec_log.update(ctx["sec_log"])
+        away_mode[0] = ctx["away_mode"][0]
+        away_log.clear()
+        away_log.update(ctx["away_log"])
 
     # ── Migration clé Groq ───────────────────────────────────────────────────────
     if GROQ_API_KEY:
@@ -1065,7 +1336,8 @@ def run_userbot(API_ID, API_HASH, BOT_TOKEN, GROQ_API_KEY, SESSION_STRING, OWNER
             conv_lines.append(f"[{role_label}] {m['t']}")
         conv_text = "\n".join(conv_lines)
 
-        prompt = f"""Analyse cette conversation entre BUZZ et {name}.
+        _uname = config.get("user_name", "") or "l'utilisateur"
+        prompt = f"""Analyse cette conversation entre {_uname} et {name}.
 
 HISTORIQUE :
 {conv_text}
@@ -1091,12 +1363,12 @@ Réponds en JSON strict UNIQUEMENT :
     "tone": "professionnel|décontracté|enthousiaste|neutre"
   }},
   "urgent_actions": ["action urgente si applicable, sinon liste vide"],
-  "notification": "1-2 phrases de résumé pour BUZZ, ou null si rien d'important"
+  "notification": "1-2 phrases de résumé pour {_uname}, ou null si rien d'important"
 }}"""
 
         try:
             r = await smart_ai_call(
-                "Tu es l'assistant intelligent de BUZZ DES INFLUENTS. Analyse précise.",
+                f"Tu es l'assistant intelligent de {_uname}. Analyse précise.",
                 [{"role": "user", "content": prompt}],
                 max_tokens=600, temperature=0.1)
             m_json = re.search(r'\{.*\}', r, re.DOTALL)
@@ -1275,8 +1547,9 @@ Réponds en JSON strict UNIQUEMENT :
             conv = []
             for m in msgs:
                 conv.append(f"[{name.upper()}] {m['t'][:200]}")
+            _uname_b = config.get("user_name", "") or "l'utilisateur"
             for r in replies:
-                conv.append(f"[SOSSOU (bot)] {r['t'][:200]}")
+                conv.append(f"[{_uname_b.upper()} (bot)] {r['t'][:200]}")
             sections.append({
                 "name": name, "uid": uid,
                 "conv": "\n".join(conv[-12:]),
@@ -1285,6 +1558,7 @@ Réponds en JSON strict UNIQUEMENT :
                 "notes": notes
             })
 
+        _uname_b = config.get("user_name", "") or "l'utilisateur"
         # Demander à l'IA de faire un résumé intelligent
         convs_text = ""
         for s in sections:
@@ -1297,17 +1571,17 @@ Réponds en JSON strict UNIQUEMENT :
                 convs_text += f"[NOTES IMPORTANTES] {'; '.join(s['notes'])}\n"
 
         prompt = (
-            f"BUZZ vient de revenir après une absence. "
+            f"{_uname_b} vient de revenir après une absence. "
             f"Voici ce qui s'est passé depuis {since} :\n\n{convs_text}\n\n"
             f"Fais-lui un RAPPORT DE RETOUR complet et structuré :\n"
             f"1. Pour chaque personne : résume ce qu'elle voulait, l'humeur, les points importants\n"
             f"2. Ce que le bot a répondu en son nom (résumé)\n"
-            f"3. Les ACTIONS URGENTES que BUZZ doit faire à son retour (rappels, réponses, bots à créer, etc.)\n"
+            f"3. Les ACTIONS URGENTES que {_uname_b} doit faire à son retour (rappels, réponses, bots à créer, etc.)\n"
             f"4. Les opportunités détectées (budget limité, demande de service, etc.)\n\n"
             f"Ton : direct, professionnel, actionnable. Commence par les plus urgents."
         )
         ai_summary = await smart_ai_call(
-            "Tu es la secrétaire personnelle de BUZZ. Tu lui fais un rapport de retour.",
+            f"Tu es la secrétaire personnelle de {_uname_b}. Tu lui fais un rapport de retour.",
             [{"role":"user","content":prompt}], max_tokens=900, temperature=0.3)
 
         nb_total = sum(len(d.get("msgs",[])) for d in away_log.values())
@@ -1628,8 +1902,9 @@ Réponds en JSON strict UNIQUEMENT :
             nb = f" ({n_keys}🔑)" if n_keys > 1 else ""
             a  = " ← ACTIF" if k==active else ""
             ai_lines.append(f"  {s} {AI_META[k]['name']}{nb}{a}")
+        _uname_s = config.get("user_name", "") or "Bot"
         return (
-            f"📊 *Stats — Bot BUZZ*\n\n"
+            f"📊 *Stats — {_uname_s}*\n\n"
             f"🕐 Heure Bénin : {benin_time()}\n"
             f"🔄 Auto-réponse : {st} | Furtif : {stealth}\n"
             f"📈 Quota : {used}/{total} ({pct}%)\n"
@@ -1733,8 +2008,9 @@ Réponds en JSON strict UNIQUEMENT :
             conv = "\n".join(f"[{m['r'].upper()}] {m['t']}" for m in msgs)
             summary_parts.append(f"Contact : {name}\n{conv}")
         all_text = "\n\n---\n\n".join(summary_parts)
+        _uname_sec = config.get("user_name", "") or "l'utilisateur"
         prompt = (
-            f"Voici des conversations récentes de BUZZ DES INFLUENTS :\n\n{all_text}\n\n"
+            f"Voici des conversations récentes de {_uname_sec} :\n\n{all_text}\n\n"
             "En tant que secrétaire intelligent, analyse ces conversations et propose :\n"
             "1. Un résumé des points importants\n"
             "2. Des actions recommandées\n"
@@ -1744,7 +2020,7 @@ Réponds en JSON strict UNIQUEMENT :
         )
         try:
             return await smart_ai_call(
-                "Tu es le secrétaire intelligent de BUZZ DES INFLUENTS.",
+                f"Tu es le secrétaire intelligent de {_uname_sec}.",
                 [{"role":"user","content":prompt}], max_tokens=600, temperature=0.5)
         except Exception as e:
             return f"❌ Erreur analyse : {e}"
@@ -1761,14 +2037,15 @@ Réponds en JSON strict UNIQUEMENT :
             last = data["msgs"][-1]["t"][:80] if data["msgs"] else ""
             all_contacts.append(f"- {name} : {nb} messages ({inc} reçus, {out} envoyés)\n  Dernier : {last}")
         contacts_text = "\n".join(all_contacts)
+        _uname_res = config.get("user_name", "") or "l'utilisateur"
         prompt = (
-            f"Conversations du jour de BUZZ DES INFLUENTS :\n{contacts_text}\n\n"
+            f"Conversations du jour de {_uname_res} :\n{contacts_text}\n\n"
             "Fais un résumé exécutif en 5-8 lignes max avec :\n"
             "• Ce qui s'est passé\n• Ce qui est urgent\n• Actions à faire"
         )
         try:
             result = await smart_ai_call(
-                "Tu es le secrétaire de BUZZ. Résumé exécutif.",
+                f"Tu es le secrétaire de {_uname_res}. Résumé exécutif.",
                 [{"role":"user","content":prompt}], max_tokens=400, temperature=0.4)
             return f"📤 *Résumé du jour — {benin_str(benin_now())[:10]}*\n\n{result}"
         except Exception as e:
@@ -1780,8 +2057,9 @@ Réponds en JSON strict UNIQUEMENT :
             return "📋 *Analyse Organisation*\n\n_Aucune demande en attente à analyser._"
         req_text = "\n".join(
             f"- [{r['category']}] {r['contact']} : {r['summary']}" for r in reqs)
+        _uname_org = config.get("user_name", "") or "l'utilisateur"
         prompt = (
-            f"BUZZ a {len(reqs)} demandes en attente :\n{req_text}\n\n"
+            f"{_uname_org} a {len(reqs)} demandes en attente :\n{req_text}\n\n"
             "En tant que conseiller, propose :\n"
             "1. La priorité de traitement\n"
             "2. Les actions concrètes à faire pour chaque demande\n"
@@ -1791,7 +2069,7 @@ Réponds en JSON strict UNIQUEMENT :
         )
         try:
             result = await smart_ai_call(
-                "Tu es le conseiller commercial de BUZZ DES INFLUENTS.",
+                f"Tu es le conseiller commercial de {_uname_org}.",
                 [{"role":"user","content":prompt}], max_tokens=600, temperature=0.5)
             return f"💡 *Analyse Organisation*\n\n{result}"
         except Exception as e:
@@ -1819,27 +2097,48 @@ Réponds en JSON strict UNIQUEMENT :
     # ═══════════════════════════════════════════════════════════════════════════
 
     async def _main():
+        _has_client = False
+        client = None
         try:
-            client = TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH)
-            await client.connect()
-            if not await client.is_user_authorized():
-                raise ValueError("Session non autorisée")
-            _client_ref[0] = client   # rendre le client accessible à notify()
+            if SESSION_STRING:
+                client = TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH)
+                await client.connect()
+                if not await client.is_user_authorized():
+                    raise ValueError("Session non autorisée")
+                _client_ref[0] = client
+                _has_client = True
+                # Sauvegarder le prénom de l'utilisateur si pas encore défini
+                try:
+                    _me0 = await client.get_me()
+                    if not config.get("user_name"):
+                        config["user_name"]     = getattr(_me0, "first_name", "") or ""
+                        config["user_username"] = getattr(_me0, "username",   "") or ""
+                        save_config(config)
+                except Exception:
+                    pass
+            else:
+                logger.info("ℹ️ Aucune session admin — le bot PTB démarre en mode inscription")
         except Exception as e:
             err = str(e)
             logger.error(f"❌ Session invalide : {e}")
-            # Si la session est bloquée (double IP), effacer uniquement session.txt
-            # mais conserver config.json pour que l'admin puisse récupérer la chaîne
             try:
                 Path(SESSION_FILE).write_text("")
                 if "two different IP" in err or "non autorisée" in err.lower() or "not authorized" in err.lower():
-                    # Session vraiment morte → effacer aussi config.json
                     cfg2 = load_config()
                     cfg2.setdefault("credentials", {})["telegram_session"] = ""
                     save_config(cfg2)
-                logger.warning("🗑 Session effacée — passage en mode SETUP")
-            except Exception: pass
-            return
+                logger.warning("🗑 Session effacée — le bot PTB continue en mode inscription")
+            except Exception:
+                pass
+            _has_client = False
+            client = None
+
+        # ── Client factice si pas de session (laisse les @client.on fonctionner) ──
+        if not _has_client:
+            class _DummyClient:
+                def on(self, *a, **kw):
+                    return lambda fn: fn
+            client = _DummyClient()
 
         # ── Chargement de l'historique Telegram au démarrage ─────────────────
         async def load_telegram_history():
@@ -1907,8 +2206,9 @@ Réponds en JSON strict UNIQUEMENT :
             except Exception as e:
                 logger.warning(f"load_telegram_history: {e}")
 
-        asyncio.get_event_loop().create_task(load_telegram_history())
-        logger.info("🔄 Chargement historique Telegram en arrière-plan...")
+        if _has_client:
+            asyncio.get_event_loop().create_task(load_telegram_history())
+            logger.info("🔄 Chargement historique Telegram en arrière-plan...")
 
         # ── Messages entrants ─────────────────────────────────────────────────
 
@@ -2199,7 +2499,7 @@ Réponds en JSON strict UNIQUEMENT :
                     await event.edit(mk_active_bot_panel(),
                                      buttons=[[Button.inline("🔵   ⏹  STOP — Reprendre la main  ⏹   🔵", b"feu_vert_toggle")]])
                 else:
-                    await event.edit("🏠 *Menu Principal — Bot BUZZ*\n\nChoisissez une section :",
+                    await event.edit(f"🏠 *Menu Principal — {config.get('user_name','Mon Bot')}*\n\nChoisissez une section :",
                                      buttons=mk_main_menu())
 
             elif data == "org":
@@ -2422,7 +2722,7 @@ Réponds en JSON strict UNIQUEMENT :
                             pass
                         await client.send_message(
                             "me",
-                            "🏠 *Menu Principal — Bot BUZZ*\n\nChoisissez une section :",
+                            f"🏠 *Menu Principal — {config.get('user_name','Mon Bot')}*\n\nChoisissez une section :",
                             buttons=mk_main_menu())
                     asyncio.ensure_future(_show_menu_after_delay())
 
@@ -2605,7 +2905,8 @@ Réponds en JSON strict UNIQUEMENT :
             elif data == "ai_st":
                 config["stealth_mode"] = not config.get("stealth_mode", True)
                 save_config(config)
-                status = "🕵️ ON — Je réponds comme BUZZ lui-même" if config["stealth_mode"] \
+                _uname_st = config.get("user_name", "") or "l'utilisateur"
+                status = f"🕵️ ON — Je réponds comme {_uname_st} lui-même" if config["stealth_mode"] \
                          else "🔵 OFF — Je me présente comme l'assistante"
                 await event.edit(f"Mode furtif : *{status}*", buttons=mk_ai_menu())
             elif data == "ai_auto":
@@ -2690,7 +2991,7 @@ Réponds en JSON strict UNIQUEMENT :
                     buttons=[[Button.inline("🔵   ⏹  STOP — Reprendre la main  ⏹   🔵", b"feu_vert_toggle")]])
             else:
                 await event.respond(
-                    f"🏠 *Menu Principal — Bot BUZZ*\n\n"
+                    f"🏠 *Menu Principal — {config.get('user_name','Mon Bot')}*\n\n"
                     f"🕐 {benin_time()} (heure Bénin)\n"
                     f"Furtif : {'🕵️' if config.get('stealth_mode',True) else '🔵'}\n\n"
                     f"Choisissez une section :", buttons=mk_main_menu())
@@ -2824,6 +3125,8 @@ Réponds en JSON strict UNIQUEMENT :
                                    callback_data="feu_vert_toggle")]])
 
             def bk_main():
+                _uid = CURRENT_UID[0]
+                _acm = get_ctx(_uid)["admin_chat_mode"] if _uid else [False]
                 if away_mode[0]:
                     nb_away  = len(away_log)
                     away_btn = _IKB(f"✅ Mode absent actif — {nb_away} conv(s) — DÉSACTIVER",
@@ -2833,10 +3136,11 @@ Réponds en JSON strict UNIQUEMENT :
                                     callback_data="away_toggle")
                 nb_strats    = len(config.get("baccara_strategies", []))
                 nb_consignes = len(config.get("consignes", []))
-                nb_cbtns     = len(config.get("custom_buttons", []))
+                custom_btns  = config.get("custom_buttons", [])
+                nb_cbtns     = len(custom_btns)
                 chat_lbl = "🟢 Discuter avec l'assistante — ACTIF (envoie un msg)" \
-                           if admin_chat_mode[0] else "💬 Discuter avec l'assistante"
-                return _IKM([
+                           if _acm[0] else "💬 Discuter avec l'assistante"
+                rows = [
                     [_IKB("🤖  ▶️  Répond à ma place  ◀️  🤖", callback_data="feu_vert_toggle")],
                     [_IKB(f"📌  Consignes  ({nb_consignes})", callback_data="consignes"),
                      _IKB("📝  Secrétariat", callback_data="sec")],
@@ -2846,10 +3150,21 @@ Réponds en JSON strict UNIQUEMENT :
                      _IKB("⚙️  Paramètres", callback_data="prm")],
                     [_IKB(f"🎛  Mes boutons  ({nb_cbtns})", callback_data="cbtns"),
                      _IKB("📊  Stats & Statut", callback_data="stats")],
+                ]
+                # Boutons personnalisés affichés directement sur l'accueil
+                if custom_btns:
+                    for b in custom_btns:
+                        rows.append([_IKB(f"🔘  {b['name']}", callback_data=f"cbtnshow_{b['id']}")])
+                rows += [
                     [away_btn],
+                    [_IKB("🎤  Transcrire un audio en texte", callback_data="transcribe_help")],
                     [_IKB(chat_lbl, callback_data="admin_chat_toggle")],
                     [_IKB("📬  Quoi de neuf ?", callback_data="quoi_de_neuf")],
-                ])
+                    [_IKB("➕  Ajouter à un groupe/canal", callback_data="add_to_group")],
+                ]
+                if _uid == SUPER_ADMIN_ID:
+                    rows.append([_IKB("👑  Admin — Gérer les utilisateurs", callback_data="admin_panel")])
+                return _IKM(rows)
 
             def bk_org():
                 p = sum(1 for r in config["requests"] if r["status"]=="pending")
@@ -2863,10 +3178,17 @@ Réponds en JSON strict UNIQUEMENT :
                 ])
 
             def bk_sec():
-                total    = sum(len(v["msgs"]) for v in sec_log.values())
-                contacts = len(sec_log)
+                # Toujours lire les données fraîches depuis le disque
+                _uid_now  = CURRENT_UID[0]
+                _live_sec = load_uc_sec(_uid_now) if _uid_now else sec_log
+                total     = sum(len(v.get("msgs", [])) for v in _live_sec.values())
+                contacts  = len(_live_sec)
+                nb_audio  = sum(
+                    1 for v in _live_sec.values()
+                    for m in v.get("msgs", []) if m.get("audio"))
                 return _IKM([
                     [_IKB(f"📚 Conversations ({contacts} contacts)", callback_data="sec_c")],
+                    [_IKB(f"🎤 Transcriptions audio  ({nb_audio})", callback_data="sec_audio")],
                     [_IKB("💡 Analyser & Proposer solutions",        callback_data="sec_a")],
                     [_IKB("📋 Résumé du jour (IA)",                  callback_data="sec_r")],
                     [_IKB("📝 Rappels",                              callback_data="rem")],
@@ -2951,20 +3273,226 @@ Réponds en JSON strict UNIQUEMENT :
                 rows.append([_IKB("🔙 Menu", callback_data="mm")])
                 return _IKM(rows)
 
+            # ── Wizard d'inscription multi-utilisateur ────────────────────────
+
+            async def _send_reg_step(msg, uid):
+                step = _REG_STATE.get(uid, {}).get("step", "ask_api_hash")
+                if step == "ask_api_hash":
+                    await msg.reply_text(
+                        "👋 *Bienvenue sur la plateforme d'auto-réponse personnelle !*\n\n"
+                        "Pour configurer votre bot auto-répondeur personnel, j'ai besoin "
+                        "de vos identifiants Telegram.\n\n"
+                        "📋 *Étape 1/4 — API Hash*\n\n"
+                        "🔗 Rendez-vous sur : https://my.telegram.org/apps\n"
+                        "Créez une application et copiez votre *api\\_hash* :",
+                        parse_mode="Markdown")
+
+            async def _handle_reg_wizard(update, uid, text, context):
+                state = _REG_STATE.get(uid)
+                if not state:
+                    return
+                step = state.get("step", "ask_api_hash")
+
+                if step == "ask_api_hash":
+                    if len(text.strip()) < 8:
+                        await update.message.reply_text(
+                            "❌ API Hash invalide (trop court). Réessayez.", parse_mode="Markdown")
+                        return
+                    state["api_hash"] = text.strip()
+                    state["step"] = "ask_api_id"
+                    await update.message.reply_text(
+                        "✅ *API Hash enregistré !*\n\n"
+                        "📋 *Étape 2/4 — API ID*\n\n"
+                        "C'est un nombre entier (ex: `12345678`).\n"
+                        "Copiez votre *api\\_id* et envoyez-le :",
+                        parse_mode="Markdown")
+
+                elif step == "ask_api_id":
+                    if not text.strip().isdigit():
+                        await update.message.reply_text(
+                            "❌ L'API ID doit être un nombre entier. Réessayez.")
+                        return
+                    state["api_id"] = text.strip()
+                    state["step"] = "ask_phone"
+                    await update.message.reply_text(
+                        "✅ *API ID enregistré !*\n\n"
+                        "📋 *Étape 3/4 — Numéro de téléphone*\n\n"
+                        "Envoyez votre numéro Telegram avec l'indicatif pays :\n"
+                        "Exemple : `+22995501564`",
+                        parse_mode="Markdown")
+
+                elif step == "ask_phone":
+                    phone = text.strip()
+                    if not phone.startswith("+"):
+                        phone = "+" + phone
+                    await update.message.reply_text(
+                        f"📤 Connexion à Telegram avec *{phone}*...", parse_mode="Markdown")
+                    try:
+                        from telethon import TelegramClient as _TC2
+                        from telethon.sessions import StringSession as _SS2
+                        cl2 = _TC2(_SS2(), int(state["api_id"]), state["api_hash"])
+                        await cl2.connect()
+                        result = await cl2.send_code_request(phone)
+                        state["client"] = cl2
+                        state["phone"]  = phone
+                        state["pch"]    = result.phone_code_hash
+                        state["step"]   = "ask_code"
+                        await update.message.reply_text(
+                            "✅ *Code envoyé !*\n\n"
+                            "📋 *Étape 4/4 — Code de vérification*\n\n"
+                            "Entrez le code reçu sur Telegram avec le préfixe `aa` :\n"
+                            "Exemple : `aa12345`",
+                            parse_mode="Markdown")
+                    except Exception as e:
+                        _REG_STATE.pop(uid, None)
+                        await update.message.reply_text(
+                            f"❌ *Erreur de connexion :* `{e}`\n\n"
+                            "Vérifiez vos API\\_ID et API\\_HASH, puis recommencez avec /start",
+                            parse_mode="Markdown")
+
+                elif step == "ask_code":
+                    if not text.strip().lower().startswith("aa"):
+                        await update.message.reply_text(
+                            "❌ Préfixe `aa` requis.\nExemple : `aa12345`", parse_mode="Markdown")
+                        return
+                    code = text.strip()[2:].strip()
+                    cl2 = state["client"]
+                    try:
+                        from telethon.errors import SessionPasswordNeededError as _SPNE
+                        await cl2.sign_in(state["phone"], code=code,
+                                          phone_code_hash=state["pch"])
+                        await _finish_registration(update, uid, cl2, state, context)
+                    except _SPNE:
+                        state["step"] = "ask_2fa"
+                        await update.message.reply_text(
+                            "🔐 *Vérification en 2 étapes activée*\n\n"
+                            "Envoyez votre mot de passe avec le préfixe `pass ` :\n"
+                            "Exemple : `pass MonMotDePasse`",
+                            parse_mode="Markdown")
+                    except Exception as e:
+                        await update.message.reply_text(
+                            f"❌ Code invalide : `{e}`\n\nRéessayez.", parse_mode="Markdown")
+
+                elif step == "ask_2fa":
+                    if not text.strip().lower().startswith("pass "):
+                        await update.message.reply_text(
+                            "❌ Format requis : `pass votre_mot_de_passe`", parse_mode="Markdown")
+                        return
+                    password = text.strip()[5:].strip()
+                    cl2 = state["client"]
+                    try:
+                        await cl2.sign_in(password=password)
+                        await _finish_registration(update, uid, cl2, state, context)
+                    except Exception as e:
+                        await update.message.reply_text(
+                            f"❌ Mot de passe incorrect : `{e}`\n\nRéessayez.",
+                            parse_mode="Markdown")
+
+            async def _finish_registration(update, uid, cl2, state, context):
+                from telethon.sessions import StringSession as _SS3
+                ss = cl2.session.save()
+                try:
+                    me = await cl2.get_me()
+                except Exception:
+                    me = None
+                await cl2.disconnect()
+                _REG_STATE.pop(uid, None)
+
+                users = load_users()
+                users[str(uid)] = {
+                    "api_id":      state["api_id"],
+                    "api_hash":    state["api_hash"],
+                    "session":     ss,
+                    "phone":       state.get("phone", ""),
+                    "tg_username": getattr(me, "username", "") or "",
+                    "tg_name":     getattr(me, "first_name", "") or str(uid),
+                    "tg_id":       getattr(me, "id", uid),
+                    "blocked":     False,
+                    "registered_at": benin_str(),
+                }
+                save_users(users)
+                _uc_init = load_uc_config(uid)
+                _uc_init["user_name"]     = getattr(me, "first_name", "") or str(uid)
+                _uc_init["user_username"] = getattr(me, "username", "") or ""
+                save_uc_config(uid, _uc_init)
+                get_ctx(uid)
+
+                name = getattr(me, "first_name", str(uid))
+                uname = getattr(me, "username", "")
+                await update.message.reply_text(
+                    f"✅ *INSCRIPTION RÉUSSIE !*\n\n"
+                    f"👤 Connecté en tant que : *{name}*"
+                    f"{' (@' + uname + ')' if uname else ''}\n\n"
+                    f"🔑 *Votre session (sauvegardez-la !) :*",
+                    parse_mode="Markdown")
+
+                chunk_size = 3000
+                for i in range(0, len(ss), chunk_size):
+                    part = ss[i:i + chunk_size]
+                    num  = (i // chunk_size) + 1
+                    tot  = (len(ss) + chunk_size - 1) // chunk_size
+                    lbl  = f"*Partie {num}/{tot}*:\n`{part}`" if tot > 1 else f"`{part}`"
+                    await update.message.reply_text(lbl, parse_mode="Markdown")
+
+                asyncio.ensure_future(_run_user_telethon(uid))
+                await asyncio.sleep(2)
+                _switch_user_ctx(uid)
+
+                # ── Message de bienvenue personnalisé ──────────────────────────
+                prenom = (getattr(me, "first_name", "") or name or str(uid)).split()[0]
+                await context.bot.send_message(
+                    chat_id=uid,
+                    text=(
+                        f"👋 *Bienvenue, {prenom} !*\n\n"
+                        f"Je suis ton assistante intelligente — je vais répondre à ta place "
+                        f"dans tes conversations Telegram, apprendre ton style et gérer tes contacts.\n\n"
+                        f"⚡ *Pour que je fonctionne, j'ai besoin d'une clé IA.*\n\n"
+                        f"Voici comment faire :\n"
+                        f"1️⃣ Appuie sur *🤖 Fournisseurs IA* dans le menu ci-dessous\n"
+                        f"2️⃣ Choisis un fournisseur (Groq, OpenAI, Gemini…)\n"
+                        f"3️⃣ Colle ta clé API — c'est gratuit chez la plupart !\n\n"
+                        f"_Sans clé IA je ne peux pas répondre à tes contacts._ 🙏"
+                    ),
+                    parse_mode="Markdown")
+                await asyncio.sleep(1)
+                await context.bot.send_message(
+                    chat_id=uid,
+                    text=f"🏠 *Menu Principal*\n\n🕐 {benin_time()} (heure Bénin)",
+                    reply_markup=bk_main(),
+                    parse_mode="Markdown")
+
             # ── /start & /menu ────────────────────────────────────────────────
 
-            @_owner
             async def bc_start(update: _U, context: _CT.DEFAULT_TYPE):
+                uid = update.effective_user.id
+
+                if uid in _REG_STATE:
+                    await _send_reg_step(update.message, uid)
+                    return
+
+                if not user_registered(uid):
+                    _REG_STATE[uid] = {"step": "ask_api_hash"}
+                    await _send_reg_step(update.message, uid)
+                    return
+
+                if user_blocked(uid):
+                    await update.message.reply_text(
+                        "🚫 Votre accès a été bloqué par l'administrateur.")
+                    return
+
+                _switch_user_ctx(uid)
+                _uname_start = config.get("user_name", "") or "Mon Bot"
                 if config.get("auto_reply_enabled", True):
                     await update.message.reply_text(
                         mk_active_bot_panel(),
                         reply_markup=bk_active_bot(), parse_mode="Markdown")
                 else:
                     await update.message.reply_text(
-                        f"🏠 *Menu Principal — Bot BUZZ*\n\n"
+                        f"🏠 *Menu Principal — {_uname_start}*\n\n"
                         f"🕐 {benin_time()} (heure Bénin)\n"
                         f"Mode furtif : {'🕵️ ON' if config.get('stealth_mode',True) else '🔵 OFF'}\n\n"
-                        f"Choisissez une section :",
+                        f"Choisissez une section :\n\n"
+                        f"_{DEV_SIGNATURE}_",
                         reply_markup=bk_main(), parse_mode="Markdown")
 
             # ── Callbacks control bot ─────────────────────────────────────────
@@ -2972,16 +3500,404 @@ Réponds en JSON strict UNIQUEMENT :
             async def bc_cb(update: _U, context: _CT.DEFAULT_TYPE):
                 q = update.callback_query
                 await q.answer()
-                if q.from_user.id != OWNER_ID: return
-                d = q.data
                 uid = q.from_user.id
+                d   = q.data
+
+                if not user_registered(uid):
+                    try:
+                        await q.edit_message_text(
+                            "❌ Vous n'êtes pas enregistré.\nEnvoyez /start pour vous inscrire.")
+                    except Exception:
+                        pass
+                    return
+                if user_blocked(uid):
+                    try:
+                        await q.edit_message_text("🚫 Votre accès a été bloqué.")
+                    except Exception:
+                        pass
+                    return
+
+                _switch_user_ctx(uid)
+                _ctx = get_ctx(uid)
+                _acm = _ctx["admin_chat_mode"]
+                _ach = _ctx["admin_chat_hist"]
 
                 async def edit(text, kb=None):
                     try:
                         await q.edit_message_text(text, reply_markup=kb, parse_mode="Markdown")
-                    except Exception: pass
+                    except Exception:
+                        pass
 
                 if d == "noop":
+                    return
+
+                # ── Panneau Admin (SUPER_ADMIN seulement) ──────────────────────
+                if uid == SUPER_ADMIN_ID and d == "admin_panel":
+                    users = load_users()
+                    if not users:
+                        await edit(
+                            "👑 *Panneau Admin*\n\nAucun utilisateur enregistré.",
+                            _IKM([[_IKB("🔙 Menu", callback_data="mm")]]))
+                        return
+                    lines = ["👑 *Panneau Admin — Utilisateurs*\n"]
+                    rows  = []
+                    for u_id, u_data in users.items():
+                        name    = u_data.get("tg_name", "?")
+                        phone   = u_data.get("phone", "?")
+                        status  = "🔴 Bloqué" if u_data.get("blocked") else "🟢 Actif"
+                        reg_at  = u_data.get("registered_at", "")
+                        lines.append(f"• `{u_id}` — {name} ({phone}) — {status}\n  📅 {reg_at}")
+                        if u_data.get("blocked"):
+                            rows.append([_IKB(f"🟢 Débloquer {name}", callback_data=f"admin_unblock_{u_id}")])
+                        else:
+                            rows.append([_IKB(f"🔴 Bloquer {name}", callback_data=f"admin_block_{u_id}")])
+                    rows.append([_IKB("🔙 Menu", callback_data="mm")])
+                    await edit("\n".join(lines)[:4000], _IKM(rows))
+                    return
+
+                if uid == SUPER_ADMIN_ID and d.startswith("admin_block_"):
+                    target = d.replace("admin_block_", "")
+                    if int(target) == SUPER_ADMIN_ID:
+                        await edit("⚠️ Impossible de bloquer l'administrateur principal.",
+                                   _IKM([[_IKB("🔙 Admin", callback_data="admin_panel")]]))
+                        return
+                    users = load_users()
+                    if target in users:
+                        users[target]["blocked"] = True
+                        save_users(users)
+                        tc = _USER_TELETHON.pop(target, None)
+                        if tc:
+                            try:
+                                await tc.disconnect()
+                            except Exception:
+                                pass
+                        try:
+                            await context.bot.send_message(
+                                int(target),
+                                "🚫 *Votre accès a été suspendu.*\n\n"
+                                "Pour toute réclamation, veuillez écrire à l'administrateur.\n\n"
+                                f"_{DEV_SIGNATURE}_",
+                                parse_mode="Markdown")
+                        except Exception:
+                            pass
+                    await edit(f"🔴 Utilisateur `{target}` bloqué.",
+                               _IKM([[_IKB("🔙 Admin", callback_data="admin_panel")]]))
+                    return
+
+                if uid == SUPER_ADMIN_ID and d.startswith("admin_unblock_"):
+                    target = d.replace("admin_unblock_", "")
+                    users = load_users()
+                    if target in users:
+                        users[target]["blocked"] = False
+                        save_users(users)
+                        asyncio.ensure_future(_run_user_telethon(int(target)))
+                    await edit(f"🟢 Utilisateur `{target}` débloqué.",
+                               _IKM([[_IKB("🔙 Admin", callback_data="admin_panel")]]))
+                    return
+
+                # ── Gestion groupes/canaux ─────────────────────────────────────
+                if d == "add_to_group":
+                    grp_cfgs = load_grp_configs(uid)
+                    rows = []
+                    if grp_cfgs:
+                        for cid_str, gcfg in grp_cfgs.items():
+                            title   = gcfg.get("title", cid_str)
+                            roles   = gcfg.get("roles", [])
+                            rl_icon = "📢" if "pub" in roles else ""
+                            rl_icon += "💬" if "discuter" in roles else ""
+                            rl_icon += "📣" if "com" in roles else ""
+                            paused  = gcfg.get("paused", False)
+                            st_icon = "⏸" if paused else "▶️"
+                            rows.append([_IKB(f"{st_icon} {rl_icon} {title[:25]}", callback_data=f"grp_view_{cid_str}")])
+                    rows.append([_IKB("➕ Nouveau groupe / canal", callback_data="grp_new")])
+                    rows.append([_IKB("🔙 Menu", callback_data="mm")])
+                    txt = (f"📡 *Mes groupes & canaux configurés*\n\n"
+                           f"{'Aucun groupe configuré pour l\'instant.\n\n' if not grp_cfgs else ''}"
+                           f"Appuyez sur un groupe pour le gérer, ou ajoutez-en un nouveau.")
+                    await edit(txt, _IKM(rows))
+                    return
+
+                if d == "grp_new":
+                    ctrl_state[uid] = {"step": "grp_chatid"}
+                    await edit(
+                        "➕ *Nouveau groupe / canal*\n\n"
+                        "Envoyez l'*ID* ou le *@username* du groupe/canal.\n\n"
+                        "_Comment trouver l'ID ? Ajoutez @userinfobot dans votre groupe, "
+                        "il vous affichera l'ID négatif (ex: -1001234567890)_\n\n"
+                        "Ou envoyez simplement `@mongroupe` si le groupe est public.",
+                        _IKM([[_IKB("🔙 Retour", callback_data="add_to_group")]]))
+                    return
+
+                if d.startswith("grp_view_"):
+                    cid_str  = d.replace("grp_view_", "")
+                    grp_cfgs = load_grp_configs(uid)
+                    gcfg     = grp_cfgs.get(cid_str, {})
+                    if not gcfg:
+                        await edit("❌ Groupe introuvable.", _IKM([[_IKB("🔙", callback_data="add_to_group")]]))
+                        return
+                    roles   = gcfg.get("roles", [])
+                    paused  = gcfg.get("paused", False)
+                    role_txt = []
+                    if "pub" in roles:
+                        role_txt.append(f"📢 Publicité — toutes les {gcfg.get('pub_interval_minutes', 120)} min")
+                    if "discuter" in roles:
+                        role_txt.append("💬 Discussion — répond aux membres")
+                    if "com" in roles:
+                        role_txt.append(f"📣 Communication — toutes les {gcfg.get('com_interval_minutes', 60)} min")
+                    bilan  = gcfg.get("bilan", {})
+                    nb_lu  = bilan.get("msgs_appris", 0)
+                    nb_env = bilan.get("msgs_envoyes", 0)
+                    rows   = [
+                        [_IKB("⏸ Mettre en pause" if not paused else "▶️ Reprendre",
+                               callback_data=f"grp_pause_{cid_str}")],
+                        [_IKB("📊 Bilan IA du groupe", callback_data=f"grp_bilan_{cid_str}")],
+                        [_IKB("🗑 Supprimer ce groupe", callback_data=f"grp_del_{cid_str}")],
+                        [_IKB("🔙 Retour", callback_data="add_to_group")],
+                    ]
+                    await edit(
+                        f"📡 *{gcfg.get('title', cid_str)}*\n\n"
+                        f"🆔 ID : `{cid_str}`\n"
+                        f"🎭 Rôles actifs :\n" + "\n".join(f"  • {r}" for r in role_txt) + "\n\n"
+                        f"📚 Appris : {nb_lu} messages\n"
+                        f"📤 Envoyés : {nb_env} messages\n"
+                        f"{'⏸ En pause' if paused else '▶️ Actif'}",
+                        _IKM(rows))
+                    return
+
+                if d.startswith("grp_pause_"):
+                    cid_str  = d.replace("grp_pause_", "")
+                    grp_cfgs = load_grp_configs(uid)
+                    if cid_str in grp_cfgs:
+                        grp_cfgs[cid_str]["paused"] = not grp_cfgs[cid_str].get("paused", False)
+                        save_grp_configs(uid, grp_cfgs)
+                        st = "⏸ mise en pause" if grp_cfgs[cid_str]["paused"] else "▶️ reprise"
+                        await edit(f"✅ Configuration {st}.", _IKM([[_IKB("🔙", callback_data=f"grp_view_{cid_str}")]]))
+                    return
+
+                if d.startswith("grp_del_"):
+                    cid_str  = d.replace("grp_del_", "")
+                    grp_cfgs = load_grp_configs(uid)
+                    grp_cfgs.pop(cid_str, None)
+                    save_grp_configs(uid, grp_cfgs)
+                    # Annuler les tâches planifiées
+                    tasks = _GROUP_TASKS.get(str(uid), {})
+                    for role in ("pub", "com"):
+                        t = tasks.pop(f"{cid_str}_{role}", None)
+                        if t:
+                            t.cancel()
+                    await edit("🗑 Groupe supprimé.", _IKM([[_IKB("🔙", callback_data="add_to_group")]]))
+                    return
+
+                if d.startswith("grp_bilan_"):
+                    cid_str  = d.replace("grp_bilan_", "")
+                    grp_cfgs = load_grp_configs(uid)
+                    gcfg     = grp_cfgs.get(cid_str, {})
+                    if not gcfg:
+                        await edit("❌ Groupe introuvable.", _IKM([[_IKB("🔙", callback_data="add_to_group")]]))
+                        return
+                    # Générer le bilan IA
+                    grp_sec_key = f"grp_{cid_str}"
+                    u_sec       = load_uc_sec(uid)
+                    grp_msgs    = u_sec.get(grp_sec_key, {}).get("msgs", [])
+                    if not grp_msgs:
+                        await edit("📊 Aucun message appris dans ce groupe pour l'instant.",
+                                   _IKM([[_IKB("🔙", callback_data=f"grp_view_{cid_str}")]]))
+                        return
+                    sample = grp_msgs[-50:]
+                    txt_sample = "\n".join(f"[{m.get('d','')}] {m.get('a','?')}: {m.get('t','')[:80]}"
+                                           for m in sample)
+                    sys_bilan = (
+                        "Tu es un assistant analytique. Analyse les messages suivants d'un groupe Telegram "
+                        "et fournis un bilan structuré : 1) Thèmes principaux discutés, "
+                        "2) Ambiance générale (ton, engagement), 3) Points importants à retenir, "
+                        "4) Opportunités ou actions recommandées. Sois concis et utile. Réponds en français."
+                    )
+                    try:
+                        bilan_rep = await smart_ai_call(sys_bilan,
+                            [{"role": "user", "content": f"Messages du groupe:\n{txt_sample}"}])
+                        await edit(f"📊 *Bilan IA — {gcfg.get('title', cid_str)}*\n\n{bilan_rep[:3500]}",
+                                   _IKM([[_IKB("🔙", callback_data=f"grp_view_{cid_str}")]]))
+                    except Exception as be:
+                        await edit(f"❌ Erreur IA : {str(be)[:200]}",
+                                   _IKM([[_IKB("🔙", callback_data=f"grp_view_{cid_str}")]]))
+                    return
+
+                # Sélection des rôles (wizard inline)
+                if d.startswith("grp_role_toggle_"):
+                    role     = d.replace("grp_role_toggle_", "")
+                    st_grp   = ctrl_state.get(uid, {})
+                    tmp      = st_grp.get("grp_tmp", {})
+                    selected = tmp.get("roles_selected", [])
+                    if role in selected:
+                        selected.remove(role)
+                    else:
+                        if len(selected) < 2:
+                            selected.append(role)
+                        else:
+                            await q.answer("⚠️ Maximum 2 rôles à la fois.", show_alert=True)
+                            return
+                    tmp["roles_selected"] = selected
+                    ctrl_state[uid] = {**st_grp, "grp_tmp": tmp}
+                    roles_map = {"pub": "📢 Publicité", "discuter": "💬 Discussion", "com": "📣 Communication"}
+                    rows_r    = []
+                    for rk, rl in roles_map.items():
+                        chk = "✅ " if rk in selected else "⬜ "
+                        rows_r.append([_IKB(f"{chk}{rl}", callback_data=f"grp_role_toggle_{rk}")])
+                    rows_r.append([_IKB("✔️ Valider les rôles", callback_data="grp_roles_done")])
+                    rows_r.append([_IKB("🔙 Annuler", callback_data="add_to_group")])
+                    await edit(
+                        f"🎭 *Choisissez les rôles* (max 2)\n\n"
+                        f"• 📢 *Publicité* : Envoyer des publications à intervalles réguliers\n"
+                        f"• 💬 *Discussion* : Répondre aux membres du groupe (IA)\n"
+                        f"• 📣 *Communication* : Envoyer un message régulier\n\n"
+                        f"Sélectionnés : {', '.join(roles_map[r] for r in selected) or 'aucun'}",
+                        _IKM(rows_r))
+                    return
+
+                if d == "grp_roles_done":
+                    st_grp   = ctrl_state.get(uid, {})
+                    tmp      = st_grp.get("grp_tmp", {})
+                    selected = tmp.get("roles_selected", [])
+                    if not selected:
+                        await q.answer("⚠️ Choisissez au moins un rôle.", show_alert=True)
+                        return
+                    tmp["roles_selected"] = selected
+                    # Toujours demander les infos du groupe/canal d'abord
+                    ctrl_state[uid] = {**st_grp, "step": "grp_info", "grp_tmp": tmp}
+                    await edit(
+                        "ℹ️ *Informations sur votre groupe/canal* _(facultatif)_\n\n"
+                        "Décrivez brièvement le sujet ou l'objectif de ce groupe/canal.\n"
+                        "L'IA utilisera ces informations pour mieux discuter avec vos membres.\n\n"
+                        "_Ex : « Vente de vêtements féminins », « Fans de football », « Conseils business »_\n\n"
+                        "Envoyez votre description ou appuyez sur *Ignorer*.",
+                        _IKM([[_IKB("⏭ Ignorer", callback_data="grp_info_skip")],
+                              [_IKB("🔙 Retour", callback_data="add_to_group")]]))
+                    return
+
+                if d == "grp_info_skip":
+                    st_grp   = ctrl_state.get(uid, {})
+                    tmp      = st_grp.get("grp_tmp", {})
+                    selected = tmp.get("roles_selected", [])
+                    tmp["group_info"] = ""
+                    # Prochain step selon rôles
+                    if "pub" in selected:
+                        ctrl_state[uid] = {**st_grp, "step": "grp_pub_text", "grp_tmp": tmp}
+                        await edit(
+                            "📢 *Publicité — Texte de la publication*\n\n"
+                            "Envoyez le texte que le bot doit publier dans le groupe/canal.\n"
+                            "_Vous pouvez utiliser des emojis et du formatage Markdown._",
+                            _IKM([[_IKB("🔙 Retour", callback_data="add_to_group")]]))
+                    elif "com" in selected:
+                        ctrl_state[uid] = {**st_grp, "step": "grp_com_text", "grp_tmp": tmp}
+                        await edit(
+                            "📣 *Communication — Message à envoyer*\n\n"
+                            "Envoyez le message de communication régulier.",
+                            _IKM([[_IKB("🔙 Retour", callback_data="add_to_group")]]))
+                    else:
+                        _grp_save_wizard(uid, tmp)
+                        ctrl_state.pop(uid, None)
+                        await edit(
+                            f"✅ *Groupe configuré !*\n\n"
+                            f"🆔 `{tmp.get('chat_id', '')}` — {tmp.get('title', '')}\n"
+                            f"🎭 Rôle : 💬 Discussion (IA)\n\n"
+                            f"Le bot va apprendre des échanges et répondre aux mentions.",
+                            _IKM([[_IKB("📡 Mes groupes", callback_data="add_to_group")]]))
+                        _trigger_grp_handlers(uid)
+                    return
+
+                # Skip media (pub)
+                if d == "grp_pub_skip_media":
+                    st_grp = ctrl_state.get(uid, {})
+                    tmp    = st_grp.get("grp_tmp", {})
+                    tmp["pub_media"] = ""
+                    ctrl_state[uid]  = {**st_grp, "step": "grp_pub_interval", "grp_tmp": tmp}
+                    await edit(
+                        "⏱ *Intervalle de publication*\n\n"
+                        "À quelle fréquence envoyer cette publication ?\n"
+                        "_Ou tapez librement : `2h`, `30min`, `90`, `4h`_",
+                        _IKM([
+                            [_IKB("1 min",  callback_data="grp_int_1"),
+                             _IKB("2 min",  callback_data="grp_int_2"),
+                             _IKB("5 min",  callback_data="grp_int_5")],
+                            [_IKB("10 min", callback_data="grp_int_10"),
+                             _IKB("15 min", callback_data="grp_int_15"),
+                             _IKB("30 min", callback_data="grp_int_30")],
+                            [_IKB("1h",     callback_data="grp_int_60"),
+                             _IKB("2h",     callback_data="grp_int_120"),
+                             _IKB("6h",     callback_data="grp_int_360")],
+                            [_IKB("12h",    callback_data="grp_int_720"),
+                             _IKB("24h",    callback_data="grp_int_1440")],
+                            [_IKB("🔙 Annuler", callback_data="add_to_group")],
+                        ]))
+                    return
+
+                # Skip media (com)
+                if d == "grp_com_skip_media":
+                    st_grp = ctrl_state.get(uid, {})
+                    tmp    = st_grp.get("grp_tmp", {})
+                    tmp["com_media"] = ""
+                    ctrl_state[uid]  = {**st_grp, "step": "grp_com_interval", "grp_tmp": tmp}
+                    await edit(
+                        "⏱ *Intervalle de communication*\n\n"
+                        "À quelle fréquence envoyer ce message ?\n"
+                        "_Ou tapez librement : `2h`, `30min`, `90`, `4h`_",
+                        _IKM([
+                            [_IKB("1 min",  callback_data="grp_int_com_1"),
+                             _IKB("2 min",  callback_data="grp_int_com_2"),
+                             _IKB("5 min",  callback_data="grp_int_com_5")],
+                            [_IKB("10 min", callback_data="grp_int_com_10"),
+                             _IKB("15 min", callback_data="grp_int_com_15"),
+                             _IKB("30 min", callback_data="grp_int_com_30")],
+                            [_IKB("1h",     callback_data="grp_int_com_60"),
+                             _IKB("2h",     callback_data="grp_int_com_120"),
+                             _IKB("6h",     callback_data="grp_int_com_360")],
+                            [_IKB("12h",    callback_data="grp_int_com_720"),
+                             _IKB("24h",    callback_data="grp_int_com_1440")],
+                            [_IKB("🔙 Annuler", callback_data="add_to_group")],
+                        ]))
+                    return
+
+                # Boutons d'intervalle rapide (pub + com)
+                if d.startswith("grp_int_com_") or d.startswith("grp_int_"):
+                    is_com  = d.startswith("grp_int_com_")
+                    minutes = int(d.replace("grp_int_com_", "").replace("grp_int_", ""))
+                    st_grp  = ctrl_state.get(uid, {})
+                    tmp     = st_grp.get("grp_tmp", {})
+                    if is_com:
+                        tmp["com_interval_minutes"] = minutes
+                        _grp_save_wizard(uid, tmp)
+                        ctrl_state.pop(uid, None)
+                        roles_disp = " + ".join(
+                            {"pub": "📢 Publicité", "discuter": "💬 Discussion", "com": "📣 Communication"}.get(r, r)
+                            for r in tmp.get("roles_selected", []))
+                        await edit(
+                            f"✅ *Groupe configuré !*\n\n"
+                            f"📡 *{tmp.get('title', '')}*\n"
+                            f"🎭 Rôles : {roles_disp}\n"
+                            f"📣 Communication toutes les {minutes} min",
+                            _IKM([[_IKB("📡 Mes groupes", callback_data="add_to_group")]]))
+                        _trigger_grp_handlers(uid)
+                    else:
+                        tmp["pub_interval_minutes"] = minutes
+                        if "com" in tmp.get("roles_selected", []):
+                            ctrl_state[uid] = {**st_grp, "step": "grp_com_text", "grp_tmp": tmp}
+                            await edit(
+                                "📣 *Communication — Message à envoyer*\n\n"
+                                "Envoyez le message de communication régulier.",
+                                _IKM([[_IKB("🔙 Annuler", callback_data="add_to_group")]]))
+                        else:
+                            _grp_save_wizard(uid, tmp)
+                            ctrl_state.pop(uid, None)
+                            roles_disp = " + ".join(
+                                {"pub": "📢 Publicité", "discuter": "💬 Discussion", "com": "📣 Communication"}.get(r, r)
+                                for r in tmp.get("roles_selected", []))
+                            await edit(
+                                f"✅ *Groupe configuré !*\n\n"
+                                f"📡 *{tmp.get('title', '')}*\n"
+                                f"🎭 Rôles : {roles_disp}\n"
+                                f"📢 Publication toutes les {minutes} min",
+                                _IKM([[_IKB("📡 Mes groupes", callback_data="add_to_group")]]))
+                            _trigger_grp_handlers(uid)
                     return
 
                 if d == "feu_vert_toggle":
@@ -3006,7 +3922,7 @@ Réponds en JSON strict UNIQUEMENT :
                                 pass
                             await context.bot.send_message(
                                 chat_id=_stop_chat,
-                                text="🏠 *Menu Principal — Bot BUZZ*\n\nChoisissez une section :",
+                                text=f"🏠 *Menu Principal — {config.get('user_name','Mon Bot')}*\n\nChoisissez une section :",
                                 reply_markup=bk_main(),
                                 parse_mode="Markdown")
                         asyncio.ensure_future(_ptb_show_menu_after_delay())
@@ -3016,7 +3932,8 @@ Réponds en JSON strict UNIQUEMENT :
                     if config.get("auto_reply_enabled", True):
                         await edit(mk_active_bot_panel(), bk_active_bot())
                     else:
-                        await edit(f"🏠 *Menu Principal*\n\n🕐 {benin_time()} (heure Bénin)", bk_main())
+                        _uname_mm = config.get("user_name", "") or "Mon Bot"
+                        await edit(f"🏠 *Menu Principal — {_uname_mm}*\n\n🕐 {benin_time()} (heure Bénin)", bk_main())
                 elif d == "org":
                     await edit("📋 *Organisation* — Gestion des demandes clients", bk_org())
                 elif d == "org_p":
@@ -3077,6 +3994,73 @@ Réponds en JSON strict UNIQUEMENT :
                         "✅ *Données effacées avec succès !*\n\n"
                         "Toutes les conversations et contacts ont été supprimés.\n"
                         "L'assistante repart de zéro.", kb)
+                # ── Transcriptions audio ──────────────────────────────────────
+                elif d == "sec_audio":
+                    # Lire les données FRAÎCHES depuis le disque
+                    _live_sec = load_uc_sec(uid)
+                    audio_contacts = [
+                        (cid, data)
+                        for cid, data in _live_sec.items()
+                        if any(m.get("audio") for m in data.get("msgs", []))
+                    ]
+                    if not audio_contacts:
+                        await edit(
+                            "🎤 *Transcriptions audio*\n\n"
+                            "Aucun audio reçu pour l'instant.\n\n"
+                            "_Les audios de tes contacts seront transcrits automatiquement "
+                            "dès qu'un contact t'envoie un message vocal._",
+                            _IKM([[_IKB("🔙 Secrétariat", callback_data="sec")]]))
+                    else:
+                        rows = []
+                        for cid, data in audio_contacts:
+                            nb_a = sum(1 for m in data.get("msgs", []) if m.get("audio"))
+                            name = data.get("name", str(cid))
+                            rows.append([_IKB(
+                                f"🎤 {name}  ({nb_a} audio{'s' if nb_a > 1 else ''})",
+                                callback_data=f"sec_audio_{cid}")])
+                        rows.append([_IKB("🔙 Secrétariat", callback_data="sec")])
+                        total_audio = sum(
+                            1 for data in _live_sec.values()
+                            for m in data.get("msgs", []) if m.get("audio"))
+                        await edit(
+                            f"🎤 *Transcriptions audio* — {total_audio} au total\n\n"
+                            f"Choisissez un contact pour voir ses audios transcrits :",
+                            _IKM(rows))
+
+                elif d.startswith("sec_audio_"):
+                    try:
+                        cid_key  = d.replace("sec_audio_", "")
+                        # Lire les données FRAÎCHES depuis le disque
+                        _live_sec = load_uc_sec(uid)
+                        try:
+                            contact_data = _live_sec.get(int(cid_key)) or _live_sec.get(cid_key)
+                        except Exception:
+                            contact_data = _live_sec.get(cid_key)
+                        if not contact_data:
+                            await edit("❌ Contact introuvable.",
+                                       _IKM([[_IKB("🔙 Audios", callback_data="sec_audio")]]))
+                        else:
+                            audios = [m for m in contact_data.get("msgs", []) if m.get("audio")]
+                            name   = contact_data.get("name", cid_key)
+                            if not audios:
+                                await edit(f"🎤 Aucun audio transcrit pour *{name}* pour l'instant.",
+                                           _IKM([[_IKB("🔙 Audios", callback_data="sec_audio")]]))
+                            else:
+                                lines = [f"🎤 *Audios transcrits — {name}*\n"]
+                                for m in audios[-30:]:
+                                    lines.append(f"🕐 `{m.get('d','?')}`")
+                                    lines.append(f"_{m.get('t','')}_")
+                                    lines.append("")
+                                text_out = "\n".join(lines)
+                                if len(text_out) > 4000:
+                                    text_out = text_out[:4000] + "\n\n_[tronqué]_"
+                                await edit(text_out,
+                                           _IKM([[_IKB("🔙 Liste contacts", callback_data="sec_audio")],
+                                                 [_IKB("🔙 Secrétariat",   callback_data="sec")]]))
+                    except Exception as _ea:
+                        await edit(f"❌ Erreur : {_ea}",
+                                   _IKM([[_IKB("🔙", callback_data="sec_audio")]]))
+
                 elif d == "rem":
                     kb = _IKM([[_IKB("🔙 Secrétariat", callback_data="sec")]])
                     await edit(text_reminders(), kb)
@@ -3099,7 +4083,7 @@ Réponds en JSON strict UNIQUEMENT :
                 elif d == "ai_st":
                     config["stealth_mode"] = not config.get("stealth_mode", True)
                     save_config(config)
-                    s = "🕵️ ON — Je réponds comme BUZZ" if config["stealth_mode"] else "🔵 OFF — Assistante"
+                    s = f"🕵️ ON — Je réponds comme {config.get('user_name','toi')}" if config["stealth_mode"] else "🔵 OFF — Assistante"
                     await edit(f"Mode furtif : *{s}*", bk_ai())
                 elif d == "ai_auto":
                     config["auto_reply_enabled"] = not config.get("auto_reply_enabled", True)
@@ -3198,6 +4182,17 @@ Réponds en JSON strict UNIQUEMENT :
                             ])
                         )
 
+                elif d == "transcribe_help":
+                    await edit(
+                        "🎤 *Transcrire un audio en texte*\n\n"
+                        "C'est simple — *envoie directement* ici :\n\n"
+                        "🎙 Un *message vocal* (bouton micro dans Telegram)\n"
+                        "🎵 Un *fichier audio* (mp3, m4a, ogg, wav...)\n\n"
+                        "Le bot te renvoie immédiatement le texte en français.\n\n"
+                        "_Fonctionne avec toutes les langues — le bot détecte automatiquement._",
+                        _IKM([[_IKB("🔙 Menu", callback_data="mm")]])
+                    )
+
                 elif d == "quoi_de_neuf":
                     if not away_log:
                         await edit(
@@ -3216,15 +4211,16 @@ Réponds en JSON strict UNIQUEMENT :
                             for m2 in msgs[-2:]:
                                 conv_lines.append(f"  › _{m2[:80]}_")
                         conv_txt = "\n".join(conv_lines)
+                        _uname_aw = config.get("user_name", "") or "l'utilisateur"
                         prompt = (
-                            f"Voici les conversations gérées pendant l'absence de BUZZ "
+                            f"Voici les conversations gérées pendant l'absence de {_uname_aw} "
                             f"({nb} contacts) :\n\n{conv_txt}\n\n"
                             f"Fais un BREF rapport : points importants, promesses détectées, "
                             f"actions requises. Max 200 mots."
                         )
                         try:
                             rapport = await smart_ai_call(
-                                "Tu es le secrétaire intelligent de BUZZ.",
+                                f"Tu es le secrétaire intelligent de {_uname_aw}.",
                                 [{"role":"user","content":prompt}],
                                 max_tokens=400, temperature=0.5)
                         except Exception:
@@ -3258,13 +4254,14 @@ Réponds en JSON strict UNIQUEMENT :
                             await edit("Pas encore de messages sortants à analyser.", _IKM([[_IKB("🔙 Menu", callback_data="mm")]]))
                         else:
                             sample = "\n".join(msgs_out[-15:])
+                            _uname_coach = config.get("user_name", "") or "l'utilisateur"
                             prompt = (
-                                f"Analyse ces messages envoyés par BUZZ à ses contacts :\n\n{sample}\n\n"
+                                f"Analyse ces messages envoyés par {_uname_coach} à ses contacts :\n\n{sample}\n\n"
                                 f"Donne un coaching bref : fautes d'orthographe, meilleures formulations, "
                                 f"opportunités manquées. Max 200 mots."
                             )
                             rapport = await smart_ai_call(
-                                "Tu es le coach personnel de BUZZ DES INFLUENTS.",
+                                f"Tu es le coach personnel de {_uname_coach}.",
                                 [{"role":"user","content":prompt}],
                                 max_tokens=400, temperature=0.5)
                             await edit(
@@ -3369,6 +4366,25 @@ Réponds en JSON strict UNIQUEMENT :
                     except Exception:
                         await edit("❌ Erreur.", bk_strat())
 
+                # ── Affichage d'un bouton personnalisé depuis l'accueil ────────
+                elif d.startswith("cbtnshow_"):
+                    try:
+                        bid  = int(d.split("cbtnshow_")[1])
+                        btns = config.get("custom_buttons", [])
+                        b    = next((x for x in btns if x["id"] == bid), None)
+                        if b:
+                            await edit(
+                                f"🔘 *{b['name']}*\n\n"
+                                f"{b['description']}",
+                                _IKM([
+                                    [_IKB("✏️ Modifier", callback_data=f"cbtnedit_{bid}")],
+                                    [_IKB("🔙 Accueil",  callback_data="mm")],
+                                ]))
+                        else:
+                            await edit("❌ Bouton introuvable.", bk_main())
+                    except Exception:
+                        await edit("❌ Erreur.", bk_main())
+
                 # ── Mes boutons personnalisés ──────────────────────────────────
                 elif d == "cbtns":
                     btns = config.get("custom_buttons", [])
@@ -3440,13 +4456,13 @@ Réponds en JSON strict UNIQUEMENT :
 
                 # ── Mode discussion admin-assistante ──────────────────────────
                 elif d == "admin_chat_toggle":
-                    admin_chat_mode[0] = not admin_chat_mode[0]
-                    if admin_chat_mode[0]:
-                        admin_chat_hist.clear()
-                        nb_sec   = sum(len(v["msgs"]) for v in sec_log.values())
-                        nb_conv  = len(sec_log)
-                        nb_req   = len(config.get("requests", []))
-                        nb_pend  = sum(1 for r in config.get("requests",[]) if r["status"]=="pending")
+                    _acm[0] = not _acm[0]
+                    if _acm[0]:
+                        _ach.clear()
+                        nb_sec  = sum(len(v["msgs"]) for v in sec_log.values())
+                        nb_conv = len(sec_log)
+                        nb_req  = len(config.get("requests", []))
+                        nb_pend = sum(1 for r in config.get("requests", []) if r["status"] == "pending")
                         intro = (
                             f"💬 *Mode discussion avec l'assistante activé !*\n\n"
                             f"Parle-lui directement. Elle a accès à :\n"
@@ -3463,25 +4479,44 @@ Réponds en JSON strict UNIQUEMENT :
                             [_IKB("🔙 Menu", callback_data="mm")],
                         ]))
                     else:
-                        admin_chat_hist.clear()
+                        _ach.clear()
                         await edit(
                             "💬 *Mode discussion terminé.*\n\n_Conversation effacée._",
                             _IKM([[_IKB("🏠 Menu", callback_data="mm")]]))
 
             # ── Messages texte control bot ─────────────────────────────────────
 
-            @_owner
             async def bc_msg(update: _U, context: _CT.DEFAULT_TYPE):
                 uid  = update.effective_user.id
-                text = update.message.text or ""
+                text = (update.message.text or "").strip()
+
+                # ── Wizard d'inscription (priorité absolue) ──────────────────
+                if uid in _REG_STATE:
+                    await _handle_reg_wizard(update, uid, text, context)
+                    return
+
+                if not user_registered(uid):
+                    await update.message.reply_text(
+                        "👋 Bienvenue ! Envoyez /start pour vous inscrire.")
+                    return
+
+                if user_blocked(uid):
+                    await update.message.reply_text("🚫 Accès bloqué.")
+                    return
+
+                _switch_user_ctx(uid)
+                _ctx2 = get_ctx(uid)
+                _acm2 = _ctx2["admin_chat_mode"]
+                _ach2 = _ctx2["admin_chat_hist"]
+
                 st   = ctrl_state.get(uid, {})
                 step = st.get("step")
 
                 # ── Mode discussion admin-assistante (prioritaire sur tout le reste) ──
-                if admin_chat_mode[0] and not step:
+                if _acm2[0] and not step:
                     if text.strip().lower() in ("/stop", "stop", "quitter", "/quitter"):
-                        admin_chat_mode[0] = False
-                        admin_chat_hist.clear()
+                        _acm2[0] = False
+                        _ach2.clear()
                         await update.message.reply_text(
                             "💬 Mode discussion terminé.",
                             reply_markup=_IKM([[_IKB("🏠 Menu", callback_data="mm")]]),
@@ -3509,9 +4544,10 @@ Réponds en JSON strict UNIQUEMENT :
                         last_convs.append(f"  [{dat.get('name','?')}] {excerpts}")
                     convs_txt = "\n".join(last_convs) if last_convs else "  Aucune"
 
+                    _uname_adm = config.get("user_name", "") or "l'utilisateur"
                     admin_sys = (
-                        f"Tu es l'assistante IA de BUZZ DES INFLUENTS. "
-                        f"Tu parles directement à TON PATRON — BUZZ lui-même — qui te teste et discute avec toi.\n\n"
+                        f"Tu es l'assistante IA de {_uname_adm}. "
+                        f"Tu parles directement à TON PATRON — {_uname_adm} lui-même — qui te teste et discute avec toi.\n\n"
                         f"CONTEXTE ACTUEL ({benin_time()}) :\n"
                         f"• Contacts: {nb_contacts} | Messages traités: {nb_msgs}\n"
                         f"• Demandes clients: {nb_pend} en attente, {nb_done} traitées\n\n"
@@ -3529,13 +4565,13 @@ Réponds en JSON strict UNIQUEMENT :
                         f"• Réponds en français, concis et pertinent"
                     )
 
-                    admin_chat_hist.append({"role": "user", "content": text})
-                    if len(admin_chat_hist) > 30:
-                        admin_chat_hist[:] = admin_chat_hist[-30:]
+                    _ach2.append({"role": "user", "content": text})
+                    if len(_ach2) > 30:
+                        _ach2[:] = _ach2[-30:]
 
                     try:
-                        reply = await smart_ai_call(admin_sys, list(admin_chat_hist))
-                        admin_chat_hist.append({"role": "assistant", "content": reply})
+                        reply = await smart_ai_call(admin_sys, list(_ach2))
+                        _ach2.append({"role": "assistant", "content": reply})
                         stop_kb = _IKM([[_IKB("🔴 Quitter la discussion", callback_data="admin_chat_toggle")]])
                         await update.message.reply_text(
                             f"🤖 {reply}",
@@ -3692,9 +4728,324 @@ Réponds en JSON strict UNIQUEMENT :
                     await update.message.reply_text(f"✅ Rappel ajouté !\n📌 {nt.strip()}",
                         reply_markup=bk_sec(), parse_mode="Markdown")
 
+                # ═══ Wizard Groupe / Canal ══════════════════════════════════════
+                elif step == "grp_chatid":
+                    raw_cid  = text.strip()
+                    chat_id  = None
+                    title    = raw_cid
+                    # Résolution via client Telethon de l'utilisateur
+                    t_client = _USER_TELETHON.get(str(uid))
+                    if t_client:
+                        try:
+                            from telethon.tl.types import Channel, Chat
+                            entity = await t_client.get_entity(
+                                int(raw_cid) if raw_cid.lstrip("-").isdigit() else raw_cid)
+                            chat_id = entity.id if hasattr(entity, "id") else None
+                            title   = getattr(entity, "title", raw_cid) or raw_cid
+                            # Telegram stocke les supergroups/canaux avec préfixe -100
+                            if hasattr(entity, "access_hash") and isinstance(entity, (Channel, Chat)):
+                                if chat_id > 0:
+                                    chat_id = int(f"-100{chat_id}")
+                        except Exception as er:
+                            logger.warning(f"grp_chatid resolve: {er}")
+                    if not chat_id:
+                        # Essai brut si c'est déjà un ID négatif
+                        if raw_cid.lstrip("-").isdigit():
+                            chat_id = int(raw_cid)
+                        else:
+                            await update.message.reply_text(
+                                "❌ Impossible de trouver ce groupe/canal.\n\n"
+                                "Envoyez l'ID numérique (ex: `-1001234567890`) ou "
+                                "assurez-vous que votre compte est bien membre de ce groupe.",
+                                parse_mode="Markdown")
+                            return
+                    ctrl_state[uid] = {
+                        "step": "grp_roles",
+                        "grp_tmp": {"chat_id": chat_id, "title": title, "roles_selected": []}
+                    }
+                    roles_map = {"pub": "📢 Publicité", "discuter": "💬 Discussion", "com": "📣 Communication"}
+                    rows_r = []
+                    for rk, rl in roles_map.items():
+                        rows_r.append([_IKB(f"⬜ {rl}", callback_data=f"grp_role_toggle_{rk}")])
+                    rows_r.append([_IKB("✔️ Valider les rôles", callback_data="grp_roles_done")])
+                    rows_r.append([_IKB("🔙 Annuler", callback_data="add_to_group")])
+                    await update.message.reply_text(
+                        f"✅ Groupe trouvé : *{title}*\n`{chat_id}`\n\n"
+                        f"🎭 *Choisissez les rôles* (max 2) :\n\n"
+                        f"• 📢 *Publicité* : Publication automatique à intervalles réguliers\n"
+                        f"• 💬 *Discussion* : Le bot répond aux membres (IA) et apprend\n"
+                        f"• 📣 *Communication* : Message régulier à envoyer",
+                        reply_markup=_IKM(rows_r), parse_mode="Markdown")
+
+                elif step == "grp_info":
+                    st_grp   = ctrl_state.get(uid, {})
+                    tmp      = st_grp.get("grp_tmp", {})
+                    selected = tmp.get("roles_selected", [])
+                    tmp["group_info"] = text.strip()[:300]
+                    if "pub" in selected:
+                        ctrl_state[uid] = {**st_grp, "step": "grp_pub_text", "grp_tmp": tmp}
+                        await update.message.reply_text(
+                            "📢 *Publicité — Texte de la publication*\n\n"
+                            "Envoyez le texte que le bot doit publier dans le groupe/canal.\n"
+                            "_Vous pouvez utiliser des emojis et du formatage Markdown._",
+                            reply_markup=_IKM([[_IKB("🔙 Annuler", callback_data="add_to_group")]]),
+                            parse_mode="Markdown")
+                    elif "com" in selected:
+                        ctrl_state[uid] = {**st_grp, "step": "grp_com_text", "grp_tmp": tmp}
+                        await update.message.reply_text(
+                            "📣 *Communication — Message à envoyer*\n\n"
+                            "Envoyez le message de communication régulier.",
+                            reply_markup=_IKM([[_IKB("🔙 Annuler", callback_data="add_to_group")]]),
+                            parse_mode="Markdown")
+                    else:
+                        _grp_save_wizard(uid, tmp)
+                        ctrl_state.pop(uid, None)
+                        await update.message.reply_text(
+                            f"✅ *Groupe configuré !*\n\n"
+                            f"🆔 `{tmp.get('chat_id', '')}` — {tmp.get('title', '')}\n"
+                            f"🎭 Rôle : 💬 Discussion (IA)\n\n"
+                            f"Le bot va apprendre des échanges et répondre aux mentions.",
+                            reply_markup=_IKM([[_IKB("📡 Mes groupes", callback_data="add_to_group")]]),
+                            parse_mode="Markdown")
+                        _trigger_grp_handlers(uid)
+
+                elif step == "grp_pub_text":
+                    st_grp = ctrl_state.get(uid, {})
+                    tmp    = st_grp.get("grp_tmp", {})
+                    tmp["pub_text"] = text.strip()
+                    ctrl_state[uid] = {**st_grp, "step": "grp_pub_media", "grp_tmp": tmp}
+                    await update.message.reply_text(
+                        "🖼 *Photo ou vidéo pour la publication ?* _(facultatif)_\n\n"
+                        "Envoyez une *photo* ou une *vidéo* qui sera jointe à chaque publication.\n\n"
+                        "👉 Ou appuyez sur *Ignorer* pour continuer sans média.",
+                        reply_markup=_IKM([
+                            [_IKB("⏭ Ignorer — texte seul", callback_data="grp_pub_skip_media")],
+                            [_IKB("🔙 Annuler", callback_data="add_to_group")],
+                        ]), parse_mode="Markdown")
+
+                elif step == "grp_pub_interval":
+                    st_grp = ctrl_state.get(uid, {})
+                    tmp    = st_grp.get("grp_tmp", {})
+                    minutes = _parse_interval(text)
+                    if not minutes:
+                        await update.message.reply_text(
+                            "❌ Format invalide. Envoyez par ex. `2h`, `30min`, ou `90`.",
+                            parse_mode="Markdown")
+                        return
+                    tmp["pub_interval_minutes"] = minutes
+                    # Prochain step
+                    if "com" in tmp.get("roles_selected", []):
+                        ctrl_state[uid] = {**st_grp, "step": "grp_com_text", "grp_tmp": tmp}
+                        await update.message.reply_text(
+                            "📣 *Communication — Message à envoyer*\n\n"
+                            "Envoyez le message de communication régulier.",
+                            reply_markup=_IKM([[_IKB("🔙 Annuler", callback_data="add_to_group")]]),
+                            parse_mode="Markdown")
+                    else:
+                        _grp_save_wizard(uid, tmp)
+                        ctrl_state.pop(uid, None)
+                        roles_disp = " + ".join(
+                            {"pub": "📢 Publicité", "discuter": "💬 Discussion", "com": "📣 Communication"}.get(r, r)
+                            for r in tmp.get("roles_selected", []))
+                        await update.message.reply_text(
+                            f"✅ *Groupe configuré !*\n\n"
+                            f"📡 *{tmp.get('title', '')}*\n"
+                            f"🎭 Rôles : {roles_disp}\n"
+                            f"📢 Publication toutes les {minutes} min",
+                            reply_markup=_IKM([[_IKB("📡 Mes groupes", callback_data="add_to_group")]]),
+                            parse_mode="Markdown")
+                        _trigger_grp_handlers(uid)
+
+                elif step == "grp_com_text":
+                    st_grp = ctrl_state.get(uid, {})
+                    tmp    = st_grp.get("grp_tmp", {})
+                    tmp["com_text"] = text.strip()
+                    ctrl_state[uid] = {**st_grp, "step": "grp_com_media", "grp_tmp": tmp}
+                    await update.message.reply_text(
+                        "🖼 *Photo ou vidéo pour la communication ?* _(facultatif)_\n\n"
+                        "Envoyez une *photo* ou une *vidéo* qui sera jointe à chaque message de communication.\n\n"
+                        "👉 Ou appuyez sur *Ignorer* pour continuer sans média.",
+                        reply_markup=_IKM([
+                            [_IKB("⏭ Ignorer — texte seul", callback_data="grp_com_skip_media")],
+                            [_IKB("🔙 Annuler", callback_data="add_to_group")],
+                        ]), parse_mode="Markdown")
+
+                elif step == "grp_com_interval":
+                    st_grp = ctrl_state.get(uid, {})
+                    tmp    = st_grp.get("grp_tmp", {})
+                    minutes = _parse_interval(text)
+                    if not minutes:
+                        await update.message.reply_text(
+                            "❌ Format invalide. Envoyez par ex. `2h`, `30min`, ou `90`.",
+                            parse_mode="Markdown")
+                        return
+                    tmp["com_interval_minutes"] = minutes
+                    _grp_save_wizard(uid, tmp)
+                    ctrl_state.pop(uid, None)
+                    roles_disp = " + ".join(
+                        {"pub": "📢 Publicité", "discuter": "💬 Discussion", "com": "📣 Communication"}.get(r, r)
+                        for r in tmp.get("roles_selected", []))
+                    await update.message.reply_text(
+                        f"✅ *Groupe configuré !*\n\n"
+                        f"📡 *{tmp.get('title', '')}*\n"
+                        f"🎭 Rôles : {roles_disp}\n",
+                        reply_markup=_IKM([[_IKB("📡 Mes groupes", callback_data="add_to_group")]]),
+                        parse_mode="Markdown")
+                    _trigger_grp_handlers(uid)
+
+            async def bc_media(update, context):
+                """Gère l'envoi d'une photo ou vidéo dans le wizard groupe (pub_media / com_media)."""
+                if not update.effective_user:
+                    return
+                uid = update.effective_user.id
+                if not user_registered(uid):
+                    return
+                _switch_user_ctx(uid)
+                step = ctrl_state.get(uid, {}).get("step", "")
+                if step not in ("grp_pub_media", "grp_com_media"):
+                    return
+                st_grp = ctrl_state.get(uid, {})
+                tmp    = st_grp.get("grp_tmp", {})
+                role_key = "pub" if step == "grp_pub_media" else "com"
+                # Télécharger la photo ou vidéo
+                try:
+                    os.makedirs(f"users_data/{uid}/media", exist_ok=True)
+                    if update.message.photo:
+                        file_obj = await context.bot.get_file(
+                            update.message.photo[-1].file_id)
+                        path = f"users_data/{uid}/media/{role_key}_{int(time.time())}.jpg"
+                        await file_obj.download_to_drive(path)
+                    elif update.message.video:
+                        file_obj = await context.bot.get_file(
+                            update.message.video.file_id)
+                        path = f"users_data/{uid}/media/{role_key}_{int(time.time())}.mp4"
+                        await file_obj.download_to_drive(path)
+                    else:
+                        return
+                    tmp[f"{role_key}_media"] = path
+                    logger.info(f"🖼 Média {role_key} sauvegardé : {path}")
+                except Exception as e:
+                    await update.message.reply_text(
+                        f"❌ Impossible de télécharger le fichier : {e}")
+                    return
+                # Passer à l'étape intervalle
+                if role_key == "pub":
+                    ctrl_state[uid] = {**st_grp, "step": "grp_pub_interval", "grp_tmp": tmp}
+                    await update.message.reply_text(
+                        "✅ *Média enregistré !*\n\n"
+                        "⏱ *Intervalle de publication*\n\n"
+                        "À quelle fréquence envoyer cette publication ?\n"
+                        "_Ou tapez librement : `2h`, `30min`, `90`, `4h`_",
+                        reply_markup=_IKM([
+                            [_IKB("1 min",  callback_data="grp_int_1"),
+                             _IKB("2 min",  callback_data="grp_int_2"),
+                             _IKB("5 min",  callback_data="grp_int_5")],
+                            [_IKB("10 min", callback_data="grp_int_10"),
+                             _IKB("15 min", callback_data="grp_int_15"),
+                             _IKB("30 min", callback_data="grp_int_30")],
+                            [_IKB("1h",     callback_data="grp_int_60"),
+                             _IKB("2h",     callback_data="grp_int_120"),
+                             _IKB("6h",     callback_data="grp_int_360")],
+                            [_IKB("12h",    callback_data="grp_int_720"),
+                             _IKB("24h",    callback_data="grp_int_1440")],
+                            [_IKB("🔙 Annuler", callback_data="add_to_group")],
+                        ]), parse_mode="Markdown")
+                else:
+                    ctrl_state[uid] = {**st_grp, "step": "grp_com_interval", "grp_tmp": tmp}
+                    await update.message.reply_text(
+                        "✅ *Média enregistré !*\n\n"
+                        "⏱ *Intervalle de communication*\n\n"
+                        "À quelle fréquence envoyer ce message ?\n"
+                        "_Ou tapez librement : `2h`, `30min`, `90`, `4h`_",
+                        reply_markup=_IKM([
+                            [_IKB("1 min",  callback_data="grp_int_com_1"),
+                             _IKB("2 min",  callback_data="grp_int_com_2"),
+                             _IKB("5 min",  callback_data="grp_int_com_5")],
+                            [_IKB("10 min", callback_data="grp_int_com_10"),
+                             _IKB("15 min", callback_data="grp_int_com_15"),
+                             _IKB("30 min", callback_data="grp_int_com_30")],
+                            [_IKB("1h",     callback_data="grp_int_com_60"),
+                             _IKB("2h",     callback_data="grp_int_com_120"),
+                             _IKB("6h",     callback_data="grp_int_com_360")],
+                            [_IKB("12h",    callback_data="grp_int_com_720"),
+                             _IKB("24h",    callback_data="grp_int_com_1440")],
+                            [_IKB("🔙 Annuler", callback_data="add_to_group")],
+                        ]), parse_mode="Markdown")
+
+            async def bc_voice(update, context):
+                """Transcrit un audio/vocal envoyé par l'utilisateur au bot de contrôle."""
+                if not update.effective_user:
+                    return
+                uid = update.effective_user.id
+                if not user_registered(uid):
+                    return
+                msg = update.message
+                # Récupérer le fichier (vocal ou audio)
+                if msg.voice:
+                    file_obj = await context.bot.get_file(msg.voice.file_id)
+                    fname    = "voice.ogg"
+                    mime     = "audio/ogg"
+                elif msg.audio:
+                    file_obj = await context.bot.get_file(msg.audio.file_id)
+                    fname    = msg.audio.file_name or "audio.mp3"
+                    mime     = msg.audio.mime_type or "audio/mpeg"
+                else:
+                    return
+                # Indicateur de traitement
+                wait_msg = await msg.reply_text("🎤 _Transcription en cours..._",
+                                                parse_mode="Markdown")
+                try:
+                    # Télécharger en mémoire
+                    import io as _io
+                    buf = _io.BytesIO()
+                    await file_obj.download_to_memory(buf)
+                    audio_bytes = buf.getvalue()
+                    if not audio_bytes:
+                        await wait_msg.edit_text("❌ Fichier audio vide ou illisible.")
+                        return
+                    # Obtenir la clé Groq
+                    _switch_user_ctx(uid)
+                    cfg_u    = get_ctx(uid)["config"]
+                    ai_provs = cfg_u.get("ai_providers", {})
+                    _gcfg_ai = load_config().get("ai_providers", {})
+                    groq_keys = (ai_provs.get("groq", {}).get("keys") or
+                                 _gcfg_ai.get("groq", {}).get("keys") or [])
+                    groq_key = next((k for k in groq_keys if k), None)
+                    if not groq_key:
+                        await wait_msg.edit_text(
+                            "❌ Aucune clé Groq configurée.\n\n"
+                            "Ajoutez une clé dans ⚙️ Fournisseurs IA → Groq.")
+                        return
+                    # Transcription Whisper (sync dans executor)
+                    def _do_transcribe():
+                        from groq import Groq as _GQ
+                        gc  = _GQ(api_key=groq_key)
+                        res = gc.audio.transcriptions.create(
+                            file=(fname, audio_bytes, mime),
+                            model="whisper-large-v3",
+                            language="fr",
+                        )
+                        return res.text
+                    import asyncio as _aio
+                    transcribed = await _aio.get_event_loop().run_in_executor(
+                        None, _do_transcribe)
+                    if not transcribed or not transcribed.strip():
+                        await wait_msg.edit_text("⚠️ Aucun texte détecté dans cet audio.")
+                        return
+                    transcribed = transcribed.strip()
+                    await wait_msg.edit_text(
+                        f"🎤 *Transcription*\n\n{transcribed}",
+                        parse_mode="Markdown")
+                except Exception as _ve:
+                    logger.error(f"bc_voice uid={uid}: {_ve}")
+                    await wait_msg.edit_text(
+                        f"❌ Erreur de transcription : {_ve}")
+
             ctrl.add_handler(_CH("start",   bc_start))
             ctrl.add_handler(_CH("menu",    bc_start))
             ctrl.add_handler(_CQH(bc_cb))
+            ctrl.add_handler(_MH(_F.VOICE | _F.AUDIO, bc_voice))
+            ctrl.add_handler(_MH(_F.PHOTO | _F.VIDEO, bc_media))
             ctrl.add_handler(_MH(_F.TEXT & ~_F.COMMAND, bc_msg))
 
             # Gestionnaire d'erreur : si 409 Conflict (instance déployée active),
@@ -3732,8 +5083,9 @@ Réponds en JSON strict UNIQUEMENT :
                 for p in AI_META
             )
             ai_status = f"🤖 IA : {ai_name}" if has_keys else "⚠️ Aucune clé IA — configure via /menu → 🤖 Fournisseurs IA"
+            _uname_notif = config.get("user_name", "") or "Bot"
             await notify(
-                f"✅ *Assista BUZZ — ACTIF !*\n\n"
+                f"✅ *Bot {_uname_notif} — ACTIF !*\n\n"
                 f"{ai_status}\n"
                 f"🕵️ Furtif : {'ON' if config.get('stealth_mode',True) else 'OFF'}\n"
                 f"🕐 Heure Bénin : {benin_time()}\n\n"
@@ -3744,8 +5096,22 @@ Réponds en JSON strict UNIQUEMENT :
 
         asyncio.create_task(reminder_checker())
 
+        # ── Démarrage des userbots des utilisateurs enregistrés ───────────────
+        _all_users = load_users()
+        if _all_users:
+            logger.info(f"🚀 Démarrage de {len(_all_users)} userbot(s) utilisateurs...")
+            for _u_id_str, _u_data in _all_users.items():
+                if not _u_data.get("blocked"):
+                    asyncio.create_task(_run_user_telethon(int(_u_id_str)))
+
         try:
-            await client.run_until_disconnected()
+            if _has_client:
+                await client.run_until_disconnected()
+            else:
+                # Pas de session admin — on garde le bot PTB actif indéfiniment
+                logger.info("✅ Bot PTB actif en mode inscription (sans session Telethon admin)")
+                while True:
+                    await asyncio.sleep(60)
         finally:
             if _effective_bot_token:
                 try:
@@ -3758,52 +5124,483 @@ Réponds en JSON strict UNIQUEMENT :
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+#  HELPERS ASYNCHRONES — GROUPES & NOTIFICATIONS
+# ═══════════════════════════════════════════════════════════════════════════════
+
+async def _notify_user(uid: int, msg: str):
+    """Envoie une notification à l'utilisateur via le bot de contrôle PTB."""
+    try:
+        from telegram import Bot as _TGBot
+        bot = _TGBot(token=MULTI_BOT_TOKEN)
+        await bot.send_message(chat_id=uid, text=msg, parse_mode="Markdown")
+    except Exception as e:
+        logger.warning(f"_notify_user uid={uid}: {e}")
+
+
+async def _grp_publisher(uid: int, client, chat_id: int, role: str):
+    """Tâche planifiée — envoie pub ou com dans un groupe à intervalle régulier."""
+    uid_str = str(uid)
+    first   = True
+    while True:
+        grp_cfgs = load_grp_configs(uid)
+        gcfg     = grp_cfgs.get(str(chat_id), {})
+        if not gcfg or role not in gcfg.get("roles", []) or gcfg.get("paused") or user_blocked(uid):
+            break
+        interval_min = gcfg.get(f"{role}_interval_minutes", 120)
+        text_to_send = gcfg.get(f"{role}_text", "")
+        if not text_to_send:
+            break
+        # Attendre l'intervalle (sauf au premier lancement)
+        if not first:
+            await asyncio.sleep(interval_min * 60)
+        else:
+            first = False
+            # Première fois : attendre 10 secondes avant le premier envoi
+            await asyncio.sleep(10)
+        # Vérifier à nouveau après l'attente
+        grp_cfgs = load_grp_configs(uid)
+        gcfg     = grp_cfgs.get(str(chat_id), {})
+        if not gcfg or role not in gcfg.get("roles", []) or gcfg.get("paused") or user_blocked(uid):
+            break
+        try:
+            cl_check = _USER_TELETHON.get(uid_str)
+            if not cl_check or not cl_check.is_connected():
+                break
+            media_path = gcfg.get(f"{role}_media", "")
+            if media_path and os.path.exists(media_path):
+                await cl_check.send_file(chat_id, media_path,
+                                         caption=text_to_send or None)
+            else:
+                await cl_check.send_message(chat_id, text_to_send)
+            # Incrémenter compteur
+            grp_cfgs[str(chat_id)]["bilan"]["msgs_envoyes"] = \
+                grp_cfgs[str(chat_id)]["bilan"].get("msgs_envoyes", 0) + 1
+            save_grp_configs(uid, grp_cfgs)
+            logger.info(f"📤 {role} envoyé → chat={chat_id} uid={uid}")
+        except Exception as e:
+            err_s = str(e).lower()
+            # Entité introuvable (ID user, groupe supprimé, bot non-membre, etc.)
+            if "peeruser" in err_s or "input entity" in err_s or "channel/supergroup" in err_s \
+                    or "not found" in err_s or "chat not found" in err_s or "peer" in err_s:
+                logger.warning(f"_grp_publisher uid={uid} chat={chat_id}: entité invalide — pause auto")
+                try:
+                    _gcfg2 = load_grp_configs(uid)
+                    if str(chat_id) in _gcfg2:
+                        _gcfg2[str(chat_id)]["paused"] = True
+                        save_grp_configs(uid, _gcfg2)
+                    asyncio.ensure_future(_notify_user(uid,
+                        f"⚠️ *Publication automatique pausée*\n\n"
+                        f"Le groupe/chat `{chat_id}` est introuvable ou inaccessible.\n"
+                        f"Vérifiez que c'est bien un groupe ou canal, et que votre compte y est membre.\n\n"
+                        f"➡️ Menu → ➕ Ajouter à un groupe/canal pour reconfigurer."))
+                except Exception:
+                    pass
+                break
+            logger.error(f"_grp_publisher uid={uid} chat={chat_id} role={role}: {e}")
+            # Erreur de connexion → arrêter
+            if "disconnected" in err_s or "flood" in err_s:
+                break
+            await asyncio.sleep(60)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  USERBOT PAR UTILISATEUR (tâche asyncio indépendante)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+async def _run_user_telethon(uid: int):
+    """Lance et gère le client Telethon pour un utilisateur enregistré."""
+    from telethon import TelegramClient, events
+    from telethon.sessions import StringSession
+
+    uid_str   = str(uid)
+    user_data = get_user_data(uid)
+    if not user_data or user_data.get("blocked"):
+        return
+
+    session  = user_data.get("session", "")
+    api_id   = user_data.get("api_id", "")
+    api_hash = user_data.get("api_hash", "")
+    if not all([session, api_id, api_hash]):
+        return
+
+    existing = _USER_TELETHON.get(uid_str)
+    if existing:
+        try:
+            if existing.is_connected():
+                return
+        except Exception:
+            pass
+
+    try:
+        client = TelegramClient(StringSession(session), int(api_id), api_hash)
+        await client.start()
+        _USER_TELETHON[uid_str] = client
+        tg_name = user_data.get("tg_name", str(uid))
+        logger.info(f"✅ Userbot démarré — uid={uid} ({tg_name})")
+
+        # ── Sauvegarder le prénom réel de l'utilisateur dans son config ──────
+        try:
+            _me_info = await client.get_me()
+            _uc = load_uc_config(uid)
+            if not _uc.get("user_name"):
+                _uc["user_name"]     = getattr(_me_info, "first_name", "") or tg_name
+                _uc["user_username"] = getattr(_me_info, "username",   "") or ""
+                save_uc_config(uid, _uc)
+                logger.info(f"  user_name sauvegardé : {_uc['user_name']}")
+        except Exception as _err:
+            logger.debug(f"get_me() user_name: {_err}")
+
+        @client.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
+        async def _on_msg(event):
+            if user_blocked(uid):
+                return
+            ctx = get_ctx(uid)
+            cfg = ctx["config"]
+            if not cfg.get("auto_reply_enabled", False):
+                return
+            sender = await event.get_sender()
+            if not sender or getattr(sender, "bot", False):
+                return
+            raw = event.raw_text or ""
+            if not raw.strip():
+                return
+
+            contact_id   = event.sender_id
+            contact_name = getattr(sender, "first_name", str(contact_id)) or str(contact_id)
+            sec          = ctx["sec_log"]
+
+            if contact_id not in sec:
+                sec[contact_id] = {"name": contact_name, "msgs": []}
+            sec[contact_id]["name"] = contact_name
+            sec[contact_id]["msgs"].append({"r": "in", "t": raw[:500], "d": benin_str()})
+            if len(sec[contact_id]["msgs"]) > 200:
+                sec[contact_id]["msgs"] = sec[contact_id]["msgs"][-200:]
+            save_uc_sec(uid, sec)
+
+            n_msgs  = len(sec[contact_id]["msgs"])
+            ctype   = "first" if n_msgs <= 1 else "ongoing"
+
+            today = str(date.today())
+            if cfg.get("quota_date") != today:
+                cfg["quota_used_today"] = 0
+                cfg["quota_date"] = today
+            if cfg.get("quota_used_today", 0) >= cfg.get("daily_quota", 200):
+                return
+            cfg["quota_used_today"] = cfg.get("quota_used_today", 0) + 1
+            save_uc_config(uid, cfg)
+
+            delay = cfg.get("reply_delay_seconds", 10) if n_msgs > 1 else cfg.get("delay_seconds", 30)
+            await asyncio.sleep(delay)
+
+            ch = ctx["conv_history"].setdefault(contact_id, [])
+            ch.append({"role": "user", "content": raw})
+            if len(ch) > 20:
+                ctx["conv_history"][contact_id] = ch[-20:]
+
+            weather_ctx = ""
+            tl = raw.lower()
+            if any(kw in tl for kw in _WEATHER_KEYWORDS):
+                city = detect_city_in_text(raw, cfg.get("weather_default_city", "Cotonou"))
+                wkey = cfg.get("openweathermap_key", "")
+                loop2 = asyncio.get_event_loop()
+                weather_ctx = await loop2.run_in_executor(
+                    None, lambda: get_weather(city, api_key=wkey))
+
+            style = sec[contact_id].get("style")
+            sys_p = build_prompt(ctype, cfg, style=style, weather_ctx=weather_ctx)
+
+            try:
+                active_ai  = cfg.get("active_ai", "groq")
+                ai_provs   = cfg.get("ai_providers", {})
+                # Fallback vers les clés globales si l'utilisateur n'en a pas
+                _global_ai = load_config().get("ai_providers", {})
+                for _p, _pd in _global_ai.items():
+                    if not ai_provs.get(_p, {}).get("keys"):
+                        ai_provs.setdefault(_p, {})["keys"]  = _pd.get("keys", [])
+                        ai_provs[_p]["model"] = _pd.get("model", AI_META.get(_p, {}).get("model", ""))
+                ordered    = [active_ai] + [k for k in AI_LIST if k != active_ai]
+                reply       = None
+                key_expired = False
+                for provider in ordered:
+                    pdata = ai_provs.get(provider, {})
+                    keys  = [k for k in pdata.get("keys", []) if k]
+                    if not keys:
+                        continue
+                    model       = pdata.get("model", AI_META[provider]["model"])
+                    _got_reply  = False
+                    for _key in keys:
+                        try:
+                            reply = await ai_call(provider, _key, model, sys_p,
+                                                  ctx["conv_history"][contact_id])
+                            _got_reply = True
+                            break
+                        except Exception as ai_e:
+                            err_s = str(ai_e).lower()
+                            if any(kw in err_s for kw in ("invalid_api_key","expired","unauthorized","401","quota")):
+                                key_expired = True
+                                asyncio.ensure_future(_notify_user(uid,
+                                    f"⚠️ *Clé IA expirée ou invalide* — Fournisseur : `{provider}`\n\n"
+                                    f"Rendez-vous dans le menu → 🤖 Fournisseurs IA pour mettre à jour votre clé."))
+                            continue
+                    if _got_reply:
+                        break
+
+                if not reply:
+                    return
+
+                ctx["conv_history"][contact_id].append({"role": "assistant", "content": reply})
+                sec[contact_id]["msgs"].append({"r": "out", "t": reply[:500], "d": benin_str()})
+                save_uc_sec(uid, sec)
+
+                await asyncio.sleep(max(1, cfg.get("delay_seconds", 2)))
+                await event.reply(reply)
+
+            except Exception as exc:
+                logger.error(f"Erreur AI reply uid={uid}: {exc}")
+
+        # ── Handler audio / voix (messages privés) ────────────────────────────
+        @client.on(events.NewMessage(
+            incoming=True,
+            func=lambda e: e.is_private and bool(
+                getattr(e.message, "voice", None) or
+                getattr(e.message, "audio", None))))
+        async def _on_audio_msg(event):
+            if user_blocked(uid):
+                return
+            ctx  = get_ctx(uid)
+            cfg  = ctx["config"]
+            sender = await event.get_sender()
+            if not sender or getattr(sender, "bot", False):
+                return
+            contact_id   = event.sender_id
+            contact_name = getattr(sender, "first_name", str(contact_id)) or str(contact_id)
+            sec = ctx["sec_log"]
+            if contact_id not in sec:
+                sec[contact_id] = {"name": contact_name, "msgs": []}
+            sec[contact_id]["name"] = contact_name
+            try:
+                audio_bytes = await event.message.download_media(bytes=True)
+                if not audio_bytes:
+                    return
+                # Clé Groq (globale en fallback)
+                ai_provs  = cfg.get("ai_providers", {})
+                _gcfg_ai  = load_config().get("ai_providers", {})
+                groq_keys = (ai_provs.get("groq", {}).get("keys") or
+                             _gcfg_ai.get("groq", {}).get("keys") or [])
+                groq_key  = next((k for k in groq_keys if k), None)
+                if not groq_key:
+                    logger.warning(f"_on_audio_msg uid={uid}: pas de clé Groq pour Whisper")
+                    return
+                # Transcription Whisper via Groq (appel sync dans executor)
+                def _transcribe():
+                    from groq import Groq as _Groq
+                    gc = _Groq(api_key=groq_key)
+                    res = gc.audio.transcriptions.create(
+                        file=("voice.ogg", audio_bytes, "audio/ogg"),
+                        model="whisper-large-v3",
+                        language="fr",
+                    )
+                    return res.text
+                transcribed = await asyncio.get_event_loop().run_in_executor(None, _transcribe)
+                if not transcribed or not transcribed.strip():
+                    return
+                transcribed = transcribed.strip()
+                # Sauvegarder la transcription dans le secrétariat
+                sec[contact_id]["msgs"].append({
+                    "r": "audio_in",
+                    "t": transcribed[:1000],
+                    "d": benin_str(),
+                    "audio": True,
+                })
+                if len(sec[contact_id]["msgs"]) > 200:
+                    sec[contact_id]["msgs"] = sec[contact_id]["msgs"][-200:]
+                save_uc_sec(uid, sec)
+                logger.info(f"🎤 Audio transcrit — uid={uid} contact={contact_id}")
+                # Notifier l'admin
+                await _notify_user(uid,
+                    f"🎤 *Audio reçu — {contact_name}*\n\n"
+                    f"_{transcribed[:500]}_\n\n"
+                    f"🕐 {benin_str()}")
+            except Exception as _ae:
+                logger.error(f"_on_audio_msg uid={uid}: {_ae}")
+
+        # ── Handler groupe / canal ─────────────────────────────────────────────
+        @client.on(events.NewMessage(incoming=True,
+                                     func=lambda e: not e.is_private))
+        async def _on_grp_msg(event):
+            if user_blocked(uid):
+                return
+            chat_id_str = str(event.chat_id)
+            grp_cfgs    = load_grp_configs(uid)
+            gcfg        = grp_cfgs.get(chat_id_str)
+            if not gcfg or gcfg.get("paused"):
+                return
+            roles  = gcfg.get("roles", [])
+            raw    = event.raw_text or ""
+            if not raw.strip():
+                return
+            sender = await event.get_sender()
+            sender_name = getattr(sender, "first_name",
+                                  getattr(sender, "title", "?")) or "?"
+            # ── Apprentissage : stocker dans sec_log par groupe ────────────────
+            u_sec       = load_uc_sec(uid)
+            grp_key     = f"grp_{chat_id_str}"
+            if grp_key not in u_sec:
+                u_sec[grp_key] = {"name": gcfg.get("title", chat_id_str), "msgs": []}
+            u_sec[grp_key]["msgs"].append({
+                "r": "in", "a": sender_name, "t": raw[:500], "d": benin_str()
+            })
+            if len(u_sec[grp_key]["msgs"]) > 500:
+                u_sec[grp_key]["msgs"] = u_sec[grp_key]["msgs"][-500:]
+            save_uc_sec(uid, u_sec)
+            # Mettre à jour compteur bilan
+            grp_cfgs[chat_id_str]["bilan"] = grp_cfgs[chat_id_str].get("bilan", {})
+            grp_cfgs[chat_id_str]["bilan"]["msgs_appris"] = \
+                grp_cfgs[chat_id_str]["bilan"].get("msgs_appris", 0) + 1
+            save_grp_configs(uid, grp_cfgs)
+
+            # ── Rôle "discuter" : répondre aux mentions / réponses ─────────────
+            if "discuter" not in roles:
+                return
+            me      = await client.get_me()
+            my_id   = me.id
+            my_name = (me.username or "").lower()
+            # Détecte mention ou reply à un message du bot
+            is_mention = my_name and f"@{my_name}" in raw.lower()
+            is_reply_to_me = False
+            if event.reply_to_msg_id:
+                try:
+                    replied = await event.get_reply_message()
+                    if replied and replied.sender_id == my_id:
+                        is_reply_to_me = True
+                except Exception:
+                    pass
+            if not is_mention and not is_reply_to_me:
+                return
+
+            ctx     = get_ctx(uid)
+            cfg_u   = ctx["config"]
+            # Construire contexte depuis les derniers messages du groupe
+            recent_grp = u_sec.get(grp_key, {}).get("msgs", [])[-20:]
+            grp_context = "\n".join(
+                f"{m.get('a','?')}: {m.get('t','')}" for m in recent_grp)
+            grp_info_txt = gcfg.get("group_info", "")
+            grp_info_block = (
+                f"\nSujet/contexte défini par l'administrateur du groupe : {grp_info_txt}\n"
+                if grp_info_txt else ""
+            )
+            grp_sys = (
+                f"Tu participes à un groupe/canal Telegram nommé '{gcfg.get('title', '')}'. "
+                f"Tu dois t'exprimer naturellement dans ce groupe, comme un membre actif. "
+                f"Ne te présente jamais comme un bot ou une IA. "
+                f"Réponds de façon courte, engageante, en accord avec le sujet du groupe. "
+                f"{grp_info_block}"
+                f"Voici le contexte récent du groupe :\n{grp_context}\n\n"
+                f"Réponds uniquement au dernier message qui te mentionne ou te répond."
+            )
+            ch_grp = ctx["conv_history"].setdefault(f"grp_{chat_id_str}", [])
+            ch_grp.append({"role": "user", "content": f"{sender_name}: {raw}"})
+            if len(ch_grp) > 15:
+                ctx["conv_history"][f"grp_{chat_id_str}"] = ch_grp[-15:]
+
+            active_ai = cfg_u.get("active_ai", "groq")
+            ai_provs  = cfg_u.get("ai_providers", {})
+            # Fallback vers les clés globales si l'utilisateur n'en a pas
+            _global_ai2 = load_config().get("ai_providers", {})
+            for _p2, _pd2 in _global_ai2.items():
+                if not ai_provs.get(_p2, {}).get("keys"):
+                    ai_provs.setdefault(_p2, {})["keys"]  = _pd2.get("keys", [])
+                    ai_provs[_p2]["model"] = _pd2.get("model", AI_META.get(_p2, {}).get("model", ""))
+            ordered   = [active_ai] + [k for k in AI_LIST if k != active_ai]
+            grp_reply = None
+            for provider in ordered:
+                pdata      = ai_provs.get(provider, {})
+                keys       = [k for k in pdata.get("keys", []) if k]
+                if not keys:
+                    continue
+                model      = pdata.get("model", AI_META[provider]["model"])
+                _got_grp   = False
+                for _key2 in keys:
+                    try:
+                        grp_reply = await ai_call(provider, _key2, model, grp_sys,
+                                                  ctx["conv_history"][f"grp_{chat_id_str}"])
+                        _got_grp = True
+                        break
+                    except Exception as ai_e2:
+                        err_s = str(ai_e2).lower()
+                        if any(kw in err_s for kw in ("invalid_api_key","expired","unauthorized","401","quota")):
+                            asyncio.ensure_future(_notify_user(uid,
+                                f"⚠️ *Clé IA expirée* — Fournisseur : `{provider}`\n"
+                                f"Mettez à jour votre clé dans le menu → 🤖 Fournisseurs IA"))
+                        continue
+                if _got_grp:
+                    break
+
+            if not grp_reply:
+                return
+            ctx["conv_history"][f"grp_{chat_id_str}"].append(
+                {"role": "assistant", "content": grp_reply})
+            await asyncio.sleep(2)
+            try:
+                await event.reply(grp_reply)
+                grp_cfgs = load_grp_configs(uid)
+                if str(chat_id_str) in grp_cfgs:
+                    grp_cfgs[str(chat_id_str)]["bilan"]["msgs_envoyes"] = \
+                        grp_cfgs[str(chat_id_str)]["bilan"].get("msgs_envoyes", 0) + 1
+                    save_grp_configs(uid, grp_cfgs)
+            except Exception as rep_e:
+                logger.error(f"grp reply uid={uid}: {rep_e}")
+
+        # ── Démarrer les tâches de publication planifiée ───────────────────────
+        _trigger_grp_handlers(uid)
+
+        await client.run_until_disconnected()
+
+    except Exception as exc:
+        logger.error(f"Erreur Telethon uid={uid}: {exc}")
+        _USER_TELETHON.pop(uid_str, None)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 #  POINT D'ENTRÉE
 # ═══════════════════════════════════════════════════════════════════════════════
 
 if __name__ == "__main__":
-    # ── Lecture config.py en priorité basse (valeurs par défaut codées) ──────
     _cp = {}
     try:
         import config as _cfg_mod
         _cp = {k: getattr(_cfg_mod, k, "") for k in (
-            "TELEGRAM_API_ID","TELEGRAM_API_HASH","TELEGRAM_BOT_TOKEN",
-            "ADMIN_ID","PHONE_NUMBER","GROQ_API_KEY","TELEGRAM_SESSION")}
+            "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_BOT_TOKEN",
+            "ADMIN_ID", "PHONE_NUMBER", "GROQ_API_KEY", "TELEGRAM_SESSION")}
     except Exception:
         pass
 
-    cfg            = load_config()
-    PHONE_NUMBER   = _get(cfg,"PHONE_NUMBER","phone_number",
-                          str(_cp.get("PHONE_NUMBER","") or ""))
-    OWNER_ID       = int(_get(cfg,"ADMIN_ID","admin_id",
-                          str(_cp.get("ADMIN_ID","")      or "8649780855")))
-    API_ID         = int(_get(cfg,"TELEGRAM_API_ID","telegram_api_id",
-                          str(_cp.get("TELEGRAM_API_ID","") or "30696801")))
-    API_HASH       = _get(cfg,"TELEGRAM_API_HASH","telegram_api_hash",
-                          str(_cp.get("TELEGRAM_API_HASH","") or "34c7cd25e847bf6204d09575bcc32e95"))
-    BOT_TOKEN      = _get(cfg,"TELEGRAM_BOT_TOKEN","bot_token",
-                          str(_cp.get("TELEGRAM_BOT_TOKEN","") or "8702613465:AAGoy6UfdyybXlLcj0jVMt09R-fdN_zYWpk"))
-    GROQ_API_KEY   = _get(cfg,"GROQ_API_KEY","groq_api_key",
-                          str(_cp.get("GROQ_API_KEY","") or ""))
+    cfg          = load_config()
+    PHONE_NUMBER = _get(cfg, "PHONE_NUMBER", "phone_number",
+                        str(_cp.get("PHONE_NUMBER", "") or ""))
+    OWNER_ID     = SUPER_ADMIN_ID
+    API_ID       = int(_get(cfg, "TELEGRAM_API_ID", "telegram_api_id",
+                            str(_cp.get("TELEGRAM_API_ID", "") or "29177661")))
+    API_HASH     = _get(cfg, "TELEGRAM_API_HASH", "telegram_api_hash",
+                        str(_cp.get("TELEGRAM_API_HASH", "") or "a8639172fa8d35dbfd8ea46286d349ab"))
+    BOT_TOKEN    = MULTI_BOT_TOKEN
+    GROQ_API_KEY = _get(cfg, "GROQ_API_KEY", "groq_api_key",
+                        str(_cp.get("GROQ_API_KEY", "") or ""))
 
-    if not PHONE_NUMBER:
-        logger.info("ℹ️ Numéro de téléphone non configuré — utilisez /connect +NUMERO dans le bot")
-    SESSION_STRING = _get(cfg,"TELEGRAM_SESSION","telegram_session",
-                          str(_cp.get("TELEGRAM_SESSION","") or "")).strip()
+    SESSION_STRING = _get(cfg, "TELEGRAM_SESSION", "telegram_session",
+                          str(_cp.get("TELEGRAM_SESSION", "") or "")).strip()
 
-    # Fallback 2 : session.txt
-    if not SESSION_STRING:
-        if os.path.exists(SESSION_FILE):
-            SESSION_STRING = Path(SESSION_FILE).read_text().strip()
-            if SESSION_STRING: logger.info("📄 Session chargée depuis session.txt")
+    if not SESSION_STRING and os.path.exists(SESSION_FILE):
+        SESSION_STRING = Path(SESSION_FILE).read_text().strip()
+        if SESSION_STRING:
+            logger.info("📄 Session admin chargée depuis session.txt")
 
-    # Validation de la session obtenue
     if SESSION_STRING:
         try:
             from telethon.sessions import StringSession as _SS
             _SS(SESSION_STRING)
         except Exception:
-            logger.warning("⚠️ Session invalide, abandon.")
+            logger.warning("⚠️ Session admin invalide, abandon.")
             SESSION_STRING = ""
 
     if not API_ID or not API_HASH:
@@ -3811,13 +5608,10 @@ if __name__ == "__main__":
 
     start_health_server()
 
-    if SESSION_STRING:
-        logger.info("✅ Session → Mode USERBOT")
-        run_userbot(API_ID, API_HASH, BOT_TOKEN, GROQ_API_KEY, SESSION_STRING, OWNER_ID)
-        logger.warning("⚠️ Session invalide → bascule SETUP")
+    logger.info(f"🚀 Plateforme multi-utilisateurs — bot token: {BOT_TOKEN[:20]}...")
 
-    if BOT_TOKEN:
-        logger.info("ℹ️ Mode SETUP → /connect dans le bot")
-        run_setup_bot(BOT_TOKEN, API_ID, API_HASH, OWNER_ID, PHONE_NUMBER)
+    if SESSION_STRING:
+        logger.info("✅ Session admin chargée → Mode USERBOT complet")
     else:
-        raise ValueError("TELEGRAM_SESSION ou TELEGRAM_BOT_TOKEN requis.")
+        logger.info("ℹ️ Pas de session admin — Démarrage en mode inscription (bot PTB actif)")
+    run_userbot(API_ID, API_HASH, BOT_TOKEN, GROQ_API_KEY, SESSION_STRING, OWNER_ID)
